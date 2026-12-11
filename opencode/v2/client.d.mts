@@ -14,6 +14,6 @@ export class WorkerClient {
     readonly root: string;
     status: WorkerStatus;
     settings: Record<string, string> | null;
-    call(method: 'status' | 'refresh' | 'search' | 'map' | 'outline' | 'refactor' | 'control' | 'settings', args?: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    call(method: 'status' | 'refresh' | 'search' | 'map' | 'outline' | 'refactor' | 'control' | 'settings' | 'models' | 'probe', args?: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
     close(): Promise<void>;
 }

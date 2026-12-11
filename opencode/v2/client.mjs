@@ -124,7 +124,7 @@ export class WorkerClient {
             return; cleanup(); try {
             this.child.stdin.write(JSON.stringify({ id, method: 'cancel' }) + '\n');
         }
-        catch { } reject(new Error('Apex request cancelled or timed out')); }; const timer = setTimeout(cancel, method === 'search' ? 75000 : method === 'control' || method === 'settings' ? 30000 : 15000); const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }; this.pending.set(id, { resolve, reject, cleanup }); signal?.addEventListener('abort', cancel, { once: true }); try {
+        catch { } reject(new Error('Apex request cancelled or timed out')); }; const timer = setTimeout(cancel, method === 'search' ? 75000 : method === 'control' || method === 'settings' ? 30000 : method === 'models' || method === 'probe' ? 20000 : 15000); const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }; this.pending.set(id, { resolve, reject, cleanup }); signal?.addEventListener('abort', cancel, { once: true }); try {
             this.child.stdin.write(request + '\n');
         }
         catch (e) {

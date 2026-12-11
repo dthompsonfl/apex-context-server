@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { ApexIndex } from './index.mjs';
-import { configFromEnv } from './inference.mjs';
-import { configFromOverrides, publicSettings } from './settings.mjs';
+import { configFromEnv, listModels, probeEmbedding } from './inference.mjs';
+import { configFromOverrides, envWithOverrides, publicSettings } from './settings.mjs';
 import { redact } from './policy.mjs';
 const write = (obj) => { if (!process.stdout.destroyed)
     process.stdout.write(JSON.stringify(obj) + '\n'); };
 const error = e => redact(String(e?.message ?? e)).slice(0, 300);
 let index, closing = false;
+// Overrides applied through the settings RPC. The child environment stays the
+// static host configuration, so a reset (or a cleared field) returns to it.
+let activeOverrides = {};
+const snapshot = () => publicSettings(index.config, envWithOverrides(process.env, activeOverrides));
 const tasks = new Map();
 let input;
 async function stop() { if (closing)
@@ -27,7 +31,7 @@ try {
     if (!root)
         throw new Error('Workspace path required');
     const config = configFromEnv();
-    index = await ApexIndex.open(root, config, { onStatus: status => write({ event: 'status', status }) });
+    index = await ApexIndex.open(root, config, { onStatus: status => write({ event: 'status', status: { ...status, settings: snapshot() } }) });
     input = createInterface({ input: process.stdin, crlfDelay: Infinity });
     input.on('close', () => void stop());
     input.on('line', line => {
@@ -61,7 +65,7 @@ try {
                 let result;
                 switch (method) {
                     case 'status':
-                        result = index.status();
+                        result = { ...index.status(), settings: snapshot() };
                         break;
                     case 'refresh':
                         result = await index.control('refresh');
@@ -69,11 +73,23 @@ try {
                     case 'control':
                         result = await index.control(args?.action);
                         break;
-                    case 'settings':
+                    case 'settings': {
                         if (!args || typeof args !== 'object' || Array.isArray(args))
                             throw new Error('Settings patch required');
-                        result = await index.reconfigure(args.reset === true ? configFromEnv(process.env) : configFromOverrides(process.env, args.patch));
-                        result = { settings: publicSettings(index.config), status: result };
+                        // Validate before mutating, and record the overrides first so
+                        // the status events published by reconfigure show the new values.
+                        const next = args.reset === true ? {} : args.patch ?? {};
+                        const nextConfig = args.reset === true ? configFromEnv(process.env) : configFromOverrides(process.env, next);
+                        activeOverrides = next;
+                        result = await index.reconfigure(nextConfig);
+                        result = { settings: snapshot(), status: result };
+                        break;
+                    }
+                    case 'models':
+                        result = await listModels(args?.url, controller.signal);
+                        break;
+                    case 'probe':
+                        result = await probeEmbedding(args ?? {}, controller.signal);
                         break;
                     case 'search':
                         result = await index.search(args ?? {}, controller.signal);

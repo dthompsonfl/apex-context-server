@@ -30,6 +30,18 @@ export const settingsInput = {
         reset: { type: 'boolean' },
     }, additionalProperties: false,
 } as const;
+export const discoverInput = {
+    type: 'object', properties: {
+        url: { type: 'string', minLength: 1, maxLength: 2048 },
+    }, required: ['url'], additionalProperties: false,
+} as const;
+export const probeInput = {
+    type: 'object', properties: {
+        url: { type: 'string', minLength: 1, maxLength: 2048 },
+        api: { type: 'string', enum: ['ollama', 'openai'] },
+        model: { type: 'string', minLength: 1, maxLength: 2048 },
+    }, required: ['url', 'model'], additionalProperties: false,
+} as const;
 export const ApexRPC = Rpc.define({
     id: 'apex.code.index',
     methods: {
@@ -37,6 +49,8 @@ export const ApexRPC = Rpc.define({
         refresh: { input: empty, output: { type: 'object', additionalProperties: true } },
         control: { input: { type: 'object', properties: { action: { type: 'string', enum: ['pause', 'resume', 'rebuild', 'refresh'] } }, required: ['action'], additionalProperties: false }, output: { type: 'object', additionalProperties: true } },
         settings: { input: settingsInput, output: { type: 'object', additionalProperties: true } },
+        models: { input: discoverInput, output: { type: 'object', additionalProperties: true } },
+        probe: { input: probeInput, output: { type: 'object', additionalProperties: true } },
         search: { input: searchInput, output: { type: 'object', additionalProperties: true } },
         outline: { input: outlineInput, output: { type: 'object', additionalProperties: true } },
         refactor: { input: refactorInput, output: { type: 'object', additionalProperties: true } },

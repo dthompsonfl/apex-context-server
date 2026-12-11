@@ -11,6 +11,8 @@ export const ALLOWED_SETTINGS = new Set([
     'APEX_V2_POLL_MS',
     'APEX_V2_SEMANTIC',
     'APEX_V2_EXCLUDE',
+    'APEX_V2_CACHE_KEEP',
+    'APEX_V2_CACHE_MAX_AGE_DAYS',
     'APEX_V2_EMBED_MODEL',
     'APEX_V2_EMBED_REVISION',
     'APEX_V2_EMBED_DIM',
@@ -22,6 +24,10 @@ export const ALLOWED_SETTINGS = new Set([
     'APEX_V2_QUERY_PREFIX',
     'APEX_V2_RERANK_URL',
     'APEX_V2_RERANK_MODEL',
+    'APEX_V2_INFER_DEVICE',
+    'APEX_V2_INFER_TIMEOUT_MS',
+    'APEX_V2_INFER_FALLBACK',
+    'APEX_V2_INFER_KEEP_ALIVE',
     'APEX_V2_MAX_FILES',
     'APEX_V2_MAX_SOURCE_BYTES',
     'APEX_V2_MAX_LINES',
@@ -75,17 +81,33 @@ export function configFromOverrides(baseEnv, overrides) {
         return configFromEnv(envWithOverrides(baseEnv, overrides));
     }
     catch (error) {
-        throw new Error(`Invalid Apex setting: ${String(error?.message ?? error).slice(0, 300)}`);
+        const names = Object.keys(sanitizeOverrides(overrides));
+        throw new Error(`Invalid Apex setting${names.length ? ` (${names.join(', ')})` : ''}: ${String(error?.message ?? error).slice(0, 300)}`);
     }
 }
 
-/** Operator-visible configuration snapshot. No secrets exist in this structure. */
-export function publicSettings(config) {
+/**
+ * Operator-visible configuration snapshot. No secrets exist in this structure.
+ * `env` (the effective environment including TUI overrides) fills the draft
+ * values, so a user can see and edit embedding/reranker fields before the
+ * configuration is complete enough to be active.
+ */
+export function publicSettings(config, env = {}) {
     return {
         auto: config.auto,
         pollMs: config.pollMs,
         semantic: config.semantic,
         excludes: [...config.excludes],
+        cache: {
+            keep: config.cacheKeep ?? 8,
+            maxAgeDays: config.cacheMaxAgeDays ?? 30,
+        },
+        inference: {
+            device: config.inference?.device ?? 'auto',
+            timeoutMs: config.inference?.timeoutMs ?? 30000,
+            fallback: config.inference?.fallback ?? 'cpu',
+            keepAlive: config.inference?.keepAlive ?? null,
+        },
         dense: Boolean(config.embed),
         embed: config.embed ? {
             model: config.embed.model,
@@ -99,7 +121,24 @@ export function publicSettings(config) {
             docPrefix: config.embed.docPrefix,
             profile: config.embed.profile,
         } : null,
+        // Raw values as entered, active or not. The TUI edits these so the
+        // configuration can be assembled field by field.
+        embedDraft: {
+            url: env.APEX_V2_EMBED_URL ?? '',
+            api: env.APEX_V2_EMBED_API ?? 'ollama',
+            model: env.APEX_V2_EMBED_MODEL ?? '',
+            revision: env.APEX_V2_EMBED_REVISION ?? '',
+            dimension: env.APEX_V2_EMBED_DIM ?? '',
+            batch: env.APEX_V2_BATCH ?? '',
+            maxVectors: env.APEX_V2_MAX_VECTORS ?? '',
+            queryPrefix: env.APEX_V2_QUERY_PREFIX ?? '',
+            docPrefix: env.APEX_V2_DOC_PREFIX ?? '',
+        },
         rerank: config.rerank ? { model: config.rerank.model, url: config.rerank.url } : null,
+        rerankDraft: {
+            url: env.APEX_V2_RERANK_URL ?? '',
+            model: env.APEX_V2_RERANK_MODEL ?? '',
+        },
         limits: { ...config.limits },
         semanticLimits: { ...config.semanticLimits },
     };

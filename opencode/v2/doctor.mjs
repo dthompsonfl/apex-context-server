@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 import { parserVersion } from './engine/parser.mjs';
+import { configFromEnv, probeInferenceDevice } from './engine/inference.mjs';
 const require = createRequire(import.meta.url);
 const checks = [];
 function check(name, fn, required = true) { try {
@@ -14,6 +15,12 @@ catch (e) {
 check('Node 22.13+', () => { const [major, minor] = process.versions.node.split('.').map(Number); if (major < 22 || major === 22 && minor < 13)
     throw new Error('Node 22.13+ required'); return process.version; });
 check('Git', () => execFileSync('git', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim());
+check('NVIDIA GPU (optional)', () => { try {
+    return execFileSync('nvidia-smi', ['--query-gpu=name,memory.total,driver_version', '--format=csv,noheader'], { encoding: 'utf8', timeout: 10000 }).trim() || 'not reported';
+}
+catch {
+    return 'not detected (CPU inference remains available)';
+} }, false);
 check('SQLite and FTS5', () => { const db = new DatabaseSync(':memory:'); try {
     db.exec("CREATE VIRTUAL TABLE probe USING fts5(text); INSERT INTO probe VALUES('apex');");
     if (db.prepare("SELECT count(*) n FROM probe WHERE probe MATCH 'apex'").get().n !== 1)
@@ -29,6 +36,24 @@ check('OpenCode host', () => { const raw = execFileSync('opencode', ['--version'
     throw new Error(`Found ${raw}; verified targets are 2.4.6 and 2.5.0`); return raw; });
 check('OpenCode SDK resolvable', () => import.meta.resolve('@opencode/plugin'));
 check('OpenTUI resolvable', () => require.resolve('@opentui/solid'));
+try {
+    const inference = configFromEnv();
+    const target = inference.embed?.url ?? inference.rerank?.url;
+    if (!target)
+        checks.push({ name: 'Inference device (optional)', ok: true, detail: 'not configured', required: false });
+    else {
+        try {
+            const probe = await probeInferenceDevice(target);
+            checks.push({ name: 'Inference device (optional)', ok: true, detail: `${probe.device} via ${probe.url}${probe.models.length ? ` (${probe.models.map(m => `${m.name}: ${m.device}`).join(', ')})` : ''}`, required: false });
+        }
+        catch (error) {
+            checks.push({ name: 'Inference device (optional)', ok: false, detail: String(error?.message ?? error).slice(0, 300), required: false });
+        }
+    }
+}
+catch (error) {
+    checks.push({ name: 'Inference configuration', ok: false, detail: String(error?.message ?? error).slice(0, 300), required: true });
+}
 console.log(JSON.stringify({ ok: checks.every(c => c.ok || !c.required), checks, note: 'Doctor checks prerequisites, not real native tool/TUI behavior.' }, null, 2));
 if (checks.some(c => !c.ok && c.required))
     process.exitCode = 1;

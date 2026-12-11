@@ -32,7 +32,14 @@ export default Plugin.define({
         // TUI-managed overrides are durable per host, not baked into the child
         // environment, so clearing one returns to the static configuration.
         const stored = await ctx.storage.get(SETTINGS_KEY).catch(() => undefined);
-        let overrides = sanitizeOverrides(stored);
+        let overrides: Record<string, string> = {};
+        try {
+            overrides = sanitizeOverrides(stored);
+        }
+        catch {
+            // Stale or foreign stored keys must never brick plugin startup.
+            await ctx.storage.remove(SETTINGS_KEY).catch(() => { });
+        }
         let emitStatus: ((status: Record<string, unknown>) => void) | undefined;
         const worker = new WorkerClient(root, {
             node: env.APEX_V2_NODE_BIN ?? 'node',
@@ -49,7 +56,15 @@ export default Plugin.define({
                     const request = (input ?? {}) as { patch?: Record<string, string>; reset?: boolean };
                     // Validate before persisting so an invalid patch cannot brick restarts.
                     const patch = request.reset === true ? {} : sanitizeOverrides(request.patch);
-                    const next = request.reset === true ? {} : { ...overrides, ...patch };
+                    // A blank value removes the override so the host configuration
+                    // applies again; only an explicit reset clears everything.
+                    const next = request.reset === true ? {} : { ...overrides };
+                    for (const [key, value] of Object.entries(patch)) {
+                        if (value === '')
+                            delete next[key];
+                        else
+                            next[key] = value;
+                    }
                     const result = await worker.call('settings', request.reset === true ? { reset: true } : { patch: next }, context.signal);
                     overrides = next;
                     worker.settings = next;
@@ -59,6 +74,8 @@ export default Plugin.define({
                         await ctx.storage.remove(SETTINGS_KEY);
                     return result;
                 },
+                models: async (input, context) => worker.call('models', input, context.signal),
+                probe: async (input, context) => worker.call('probe', input, context.signal),
                 search: async (input, context) => worker.call('search', input, context.signal),
                 outline: async (input, context) => worker.call('outline', input, context.signal),
                 refactor: async (input, context) => worker.call('refactor', input, context.signal),

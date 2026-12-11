@@ -18,17 +18,43 @@ type EmbedSettings = {
     docPrefix: string;
     profile: string;
 };
+type InferenceSettings = {
+    device: string;
+    timeoutMs: number;
+    fallback: string;
+    keepAlive: string | null;
+};
 type Settings = {
     auto: boolean;
     pollMs: number;
     semantic: boolean;
     excludes: string[];
+    cache: {
+        keep: number;
+        maxAgeDays: number;
+    };
+    inference: InferenceSettings;
     dense: boolean;
     embed: EmbedSettings | null;
+    embedDraft?: {
+        url: string;
+        api: string;
+        model: string;
+        revision: string;
+        dimension: string;
+        batch: string;
+        maxVectors: string;
+        queryPrefix: string;
+        docPrefix: string;
+    };
     rerank: {
         model: string;
         url: string;
     } | null;
+    rerankDraft?: {
+        url: string;
+        model: string;
+    };
     limits: {
         files: number;
         sourceBytes: number;
@@ -59,6 +85,7 @@ type Status = {
     embedding?: string;
     embeddingModel?: string;
     embeddingProfile?: string;
+    embeddingDevice?: string | null;
     reranker?: string;
     watcher?: string;
     updatedAt?: string;
@@ -71,6 +98,10 @@ type Status = {
     dirtyFiles?: number;
     paused?: boolean;
     refreshKind?: string;
+    cache?: {
+        pruned: number;
+        kept: number;
+    };
     settings?: Settings;
     lastSearch?: {
         mode: string;
@@ -119,26 +150,29 @@ type EditableSetting = {
     validate?: (value: string) => string | null;
 };
 const modes = ['auto', 'symbol', 'literal', 'lexical', 'dense', 'hybrid', 'trace', 'impact', 'context'] as const;
-const defaults: Preferences = { search: { modes: ['auto'], prefix: '', limit: 8, maxChars: 12000, depth: 1 } };
+const defaults: Preferences = { search: { modes: ['auto'], prefix: '', limit: 8, maxChars: 24000, depth: 1 } };
 const key = (loc: LocationKey | undefined) => loc ? JSON.stringify([loc.directory, loc.workspaceID ?? null]) : '';
 const waiting: Status = { phase: 'connecting' };
 const progress = (s: Status) => s.phase === 'parsing' && s.discovered ? `${s.processed ?? 0}/${s.discovered} files` : s.phase === 'embedding' ? `${s.vectors ?? 0}/${s.chunks ?? 0} chunks` : '';
 const compact = (s: Status) => `Apex: ${s.phase ?? 'unknown'}${progress(s) ? ` · ${progress(s)}` : ''}${s.paused ? ' · paused' : ''}`;
-const details = (s: Status) => [
-    `Files ${s.files ?? 0} · Chunks ${s.chunks ?? 0} · Symbols ${s.symbols ?? 0}`,
-    `Compiler edges ${s.edges ?? 0} · Compiler ${s.semantic ?? 'unknown'}`,
-    `Vectors ${s.vectors ?? 0}/${s.chunks ?? 0} · Dense ${s.embedding ?? 'unknown'}`,
-    `Watcher ${s.watcher ?? 'unknown'} · Dirty ${s.dirtyFiles ?? 0}`,
-];
+const details = (s: Status) => !s.phase || s.phase === 'connecting' ? ['Connecting to the Apex index…']
+    : s.phase === 'unavailable' ? ['Apex index unavailable', ...(s.error ? [s.error] : [])]
+        : [
+            `Files ${s.files ?? 0} · Chunks ${s.chunks ?? 0} · Symbols ${s.symbols ?? 0}`,
+            `Compiler edges ${s.edges ?? 0} · Compiler ${s.semantic ?? 'unknown'}`,
+            `Vectors ${s.vectors ?? 0}/${s.chunks ?? 0} · Dense ${s.embedding ?? 'unknown'}${s.embeddingDevice ? ` (${s.embeddingDevice} fallback)` : ''}`,
+            `Watcher ${s.watcher ?? 'unknown'} · Dirty ${s.dirtyFiles ?? 0}`,
+            `Cache ${s.cache ? `${s.cache.kept} kept · ${s.cache.pruned} pruned` : 'unknown'} workspace index(es)`,
+        ];
 const diagnostic = (s: Status) => [
     ...details(s), `Workspace: ${s.root ?? 'unknown'}`, `Git: ${s.revision ?? 'unknown'}`,
     `Last reconcile: ${s.updatedAt ?? 'never'} (${s.refreshKind ?? 'unknown'})`, `Last full scan: ${s.lastFullAt ?? 'never'}`,
     `Changed/deleted/skipped: ${s.changed ?? 0}/${s.deleted ?? 0}/${s.skipped ?? 0}`,
     `Fallback files: ${s.fallbackFiles ?? 0} · Parse issues: ${s.parseErrors ?? 0}`,
-    `Embedding: ${s.embeddingModel ?? 'off'} · Reranker: ${s.reranker ?? 'off'}`,
+    `Embedding: ${s.embeddingModel ?? 'off'} · Device ${s.settings?.inference?.device ?? 'auto'} · Reranker: ${s.reranker ?? 'off'}`,
     `Embedding profile: ${s.embeddingProfile?.slice(0, 12) ?? 'none'}`,
     `Last search: ${s.lastSearch ? `${s.lastSearch.mode} ${s.lastSearch.elapsedMs}ms · ${s.lastSearch.results} results · ${s.lastSearch.stale} stale` : 'none'}`,
-    `Watcher/poll: ${s.settings ? (s.settings.auto ? `auto · every ${s.settings.pollMs}ms` : 'manual only') : 'unknown'} · Compiler graph ${s.settings?.semantic === false ? 'off' : 'on'}`,
+    `Watcher/poll: ${s.settings ? (s.settings.auto ? `auto · every ${s.settings.pollMs}ms` : 'manual only') : 'unknown'} · Compiler graph ${s.settings ? (s.settings.semantic ? 'on' : 'off') : 'unknown'}`,
     ...(s.semanticReason ? [s.semanticReason] : []), ...(s.error ? [s.error] : []),
 ];
 const searchSummary = (p: SearchPrefs) => `Search: ${p.modes.join('+')} · limit ${p.limit} · ${p.maxChars} chars · depth ${p.depth}${p.prefix ? ` · scope ${p.prefix}` : ''}`;
@@ -148,13 +182,27 @@ const loopback = (value: string) => {
         return null;
     try {
         const url = new URL(value);
-        return url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname) ? null : 'Use an explicit http:// loopback URL (127.0.0.1 or [::1])';
+        return url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname) && !url.username && !url.password && !url.search && !url.hash
+            ? null
+            : 'Use an explicit http:// loopback URL (127.0.0.1 or [::1]) with no credentials, query or fragment';
     }
     catch {
         return 'Enter a valid URL such as http://127.0.0.1:11434/api/embed';
     }
 };
 const booleanText = (value: boolean) => value ? 'on' : 'off';
+/** A bare server address gets the API path for the selected protocol. */
+const normalizeEmbedUrl = (value: string, api: string) => {
+    try {
+        const url = new URL(value);
+        if (url.pathname === '/' || url.pathname === '') {
+            url.pathname = api === 'openai' ? '/v1/embeddings' : '/api/embed';
+            return url.toString();
+        }
+    }
+    catch { /* keep the raw value; engine validation reports it */ }
+    return value;
+};
 export default Plugin.define({
     id: 'apex.code.index.tui',
     setup(context) {
@@ -181,7 +229,9 @@ export default Plugin.define({
             remember(loc, await api().status({}, options(loc)) as Status);
         }
         catch {
-            remember(loc, { phase: 'unavailable', error: 'Apex server not reachable at this location' });
+            // A transient RPC failure must not wipe the last known status.
+            const previous = cache()[key(loc)];
+            remember(loc, previous ? { ...previous, error: 'Apex status temporarily unavailable' } : { phase: 'unavailable', error: 'Apex server not reachable at this location' });
         }
         finally {
             polling = false;
@@ -214,20 +264,68 @@ export default Plugin.define({
                 await context.ui.dialog.alert({ title: 'Apex settings', message: 'The index is not reachable yet. Wait for the status footer to connect and retry.' });
                 return;
             }
+            // Effective values: the active configuration when complete, otherwise
+            // the raw draft, so a fresh install can be configured field by field.
+            const embed = (k: 'url' | 'api' | 'model' | 'revision' | 'dimension' | 'batch' | 'maxVectors' | 'queryPrefix' | 'docPrefix') => s.embed ? String((s.embed as unknown as Record<string, unknown>)[k] ?? '') : (s.embedDraft?.[k] ?? '');
+            const rerank = (k: 'url' | 'model') => s.rerank ? s.rerank[k] : (s.rerankDraft?.[k] ?? '');
+            const discoverModel = async (title: string, url: string, currentValue: string) => {
+                try {
+                    const listing = await api().models({ url }, options(loc, 20000)) as { source?: string; models?: { name: string; size?: string }[] };
+                    const models = listing.models ?? [];
+                    if (!models.length) {
+                        await context.ui.dialog.alert({ title, message: `No models were reported by ${url}. Enter a model name manually.` });
+                        return await context.ui.dialog.prompt({ title, placeholder: 'model name', value: currentValue });
+                    }
+                    const picked = await context.ui.dialog.select({ title, placeholder: 'Filter discovered models', options: [...models.map(m => ({ title: m.name, description: m.size ? `${m.size} · ${listing.source}` : listing.source, value: m.name })), { title: 'Enter a name manually', value: '__manual' }] });
+                    return picked === '__manual' ? await context.ui.dialog.prompt({ title, placeholder: 'model name', value: currentValue }) : picked;
+                }
+                catch (error) {
+                    await context.ui.dialog.alert({ title, message: `Could not list models from ${url}: ${String((error as Error)?.message ?? error).slice(0, 400)}. Enter a model name manually.` });
+                    return await context.ui.dialog.prompt({ title, placeholder: 'model name', value: currentValue });
+                }
+            };
+            const detectDimension = async (url: string, model: string, apiFormat: string) => {
+                try {
+                    const probe = await api().probe({ url, model, api: apiFormat }, options(loc, 20000)) as { dimension?: number };
+                    return probe.dimension ? String(probe.dimension) : '';
+                }
+                catch (error) {
+                    await context.ui.dialog.alert({ title: 'Embedding vector size', message: `Could not detect the vector size: ${String((error as Error)?.message ?? error).slice(0, 400)}` });
+                    return '';
+                }
+            };
             const fields: EditableSetting[] = [
-                { id: 'auto', title: 'Automatic watcher and polling', description: 'Disable to index only on manual refresh.', kind: 'boolean', current: () => booleanText(s.auto) },
-                { id: 'poll', title: 'Full reconciliation interval', description: 'Milliseconds between full filesystem reconciliations (1000-120000).', kind: 'number', current: () => String(s.pollMs), validate: positiveInt(1000, 120000) },
-                { id: 'semantic', title: 'Compiler relationship graph', description: 'Disable to keep syntax and lexical retrieval only.', kind: 'boolean', current: () => booleanText(s.semantic) },
-                { id: 'excludes', title: 'Excluded paths', description: 'Comma-separated repo-relative prefixes.', kind: 'list', current: () => s.excludes.join(', ') },
-                { id: 'embed-model', title: 'Embedding model', description: 'Exact local model ID; leave blank to disable dense retrieval.', kind: 'text', current: () => s.embed?.model ?? '' },
-                { id: 'embed-revision', title: 'Embedding revision', description: 'Immutable weights revision; required when a model is set.', kind: 'text', current: () => s.embed?.revision ?? '' },
-                { id: 'embed-dim', title: 'Embedding dimensions', description: 'Actual output dimension of the model (1-4096).', kind: 'number', current: () => s.embed ? String(s.embed.dimension) : '', validate: value => value ? positiveInt(1, 4096)(value) : null },
-                { id: 'embed-url', title: 'Embedding endpoint', description: 'Explicit loopback HTTP URL.', kind: 'text', current: () => s.embed?.url ?? '', validate: loopback },
-                { id: 'rerank-url', title: 'Reranker endpoint', description: 'Optional loopback URL; leave blank to disable reranking.', kind: 'text', current: () => s.rerank?.url ?? '', validate: loopback },
-                { id: 'rerank-model', title: 'Reranker model', description: 'Required when a reranker endpoint is set.', kind: 'text', current: () => s.rerank?.model ?? '' },
-                { id: 'max-files', title: 'Workspace file budget', description: `Indexing stops at this many files (current cap ${s.limits.files}).`, kind: 'number', current: () => String(s.limits.files), validate: positiveInt(100, 200000) },
-                { id: 'max-lines', title: 'Indexed line budget', description: 'Total source lines allowed in the index.', kind: 'number', current: () => String(s.limits.lines), validate: positiveInt(10000, 5000000) },
-                { id: 'semantic-files', title: 'Compiler corpus file budget', description: 'Maximum TS/JS files in the compiler graph.', kind: 'number', current: () => String(s.semanticLimits.files), validate: positiveInt(100, 20000) },
+                // Every APEX_V2_* key allowed by engine/settings.mjs must appear here.
+                // Descriptions are written for someone who has never used a code index.
+                { id: 'auto', title: 'Automatic indexing (watcher + polling)', description: 'On: Apex notices file changes and keeps the index fresh by itself. Off: the index only updates when you run Refresh. Turn off only if you want to control indexing manually.', kind: 'boolean', current: () => booleanText(s.auto) },
+                { id: 'poll', title: 'Full rescan interval (ms)', description: 'How often Apex rechecks every file even without a change event, in milliseconds (1000-120000). Lower means fresher results but more disk work; higher is lighter on very large repos.', kind: 'number', current: () => String(s.pollMs), validate: positiveInt(1000, 120000) },
+                { id: 'semantic', title: 'Compiler relationship graph', description: 'On: Apex uses the TypeScript compiler to follow real imports, calls and references, which powers trace/impact modes. Off: keeps fast text search only and saves memory on huge repos.', kind: 'boolean', current: () => booleanText(s.semantic) },
+                { id: 'excludes', title: 'Excluded folders and files', description: 'Comma-separated paths relative to the repo root, such as vendor, generated, fixtures. Anything here is never indexed or searched. Use this to skip large or irrelevant folders.', kind: 'list', current: () => s.excludes.join(', ') },
+                { id: 'cache-keep', title: 'Workspace indexes to keep', description: 'How many recent workspace indexes stay on disk (1-64). Older, unused indexes are pruned automatically so the cache never grows without bound. Sessions that are running are always kept.', kind: 'number', current: () => String(s.cache.keep), validate: positiveInt(1, 64) },
+                { id: 'cache-max-age', title: 'Maximum index age (days)', description: 'Workspace indexes unused for this many days are pruned (1-365), even within the keep count. They rebuild automatically the next time the workspace is opened.', kind: 'number', current: () => String(s.cache.maxAgeDays), validate: positiveInt(1, 365) },
+                { id: 'embed-url', title: 'Embedding server address', description: 'Address of your local embedding server, for example http://127.0.0.1:11434 (the API path is added automatically) or a full URL. Only this machine (loopback) is allowed. Set this first, then pick a model from the discovered list.', kind: 'text', current: () => embed('url'), validate: loopback },
+                { id: 'embed-model', title: 'Embedding model', description: 'Which embedding model to use for semantic (meaning-based) search. Choose from the models discovered at the server address. Leave empty to disable semantic search.', kind: 'text', current: () => embed('model') },
+                { id: 'embed-revision', title: 'Embedding model revision', description: 'A stable identifier for the exact model weights (for example a version tag or commit hash). Required when a model is set; changing it forces vectors to be rebuilt.', kind: 'text', current: () => embed('revision') },
+                { id: 'embed-dim', title: 'Embedding vector size', description: 'The number of numbers the model outputs per chunk (1-4096). Use "Detect automatically" after choosing a model; a wrong value makes vectors unusable.', kind: 'number', current: () => embed('dimension'), validate: value => value ? positiveInt(1, 4096)(value) : null },
+                { id: 'embed-api', title: 'Embedding API format', description: 'The protocol your server speaks: Ollama (default, /api/embed) or OpenAI-compatible (/v1/embeddings). Pick the one that matches your server; the URL path is updated to match.', kind: 'boolean', current: () => embed('api') === 'openai' ? 'openai' : 'ollama' },
+                { id: 'embed-batch', title: 'Embedding batch size', description: 'How many chunks are sent to the model at once (1-128). Larger is faster but uses more memory; lower it if your server runs out of memory.', kind: 'number', current: () => embed('batch'), validate: value => value ? positiveInt(1, 128)(value) : null },
+                { id: 'embed-max-vectors', title: 'Maximum stored vectors', description: 'Upper bound on vectors kept for this workspace (1-50000). Dense search turns off when the codebase exceeds it; lexical search still works. A fixed 64 MiB total cap also applies.', kind: 'number', current: () => embed('maxVectors'), validate: value => value ? positiveInt(1, 50000)(value) : null },
+                { id: 'embed-doc-prefix', title: 'Document prefix', description: 'Text the model wants before indexed code (some models require it, most do not). Leave blank unless the model card says otherwise.', kind: 'text', current: () => embed('docPrefix') },
+                { id: 'embed-query-prefix', title: 'Query prefix', description: 'Text the model wants before your search query. Leave blank unless the model card says otherwise.', kind: 'text', current: () => embed('queryPrefix') },
+                { id: 'rerank-url', title: 'Reranker server address', description: 'Optional. A local server that reorders search results for better relevance. Leave blank to skip reranking. Only this machine (loopback) is allowed. Setting it also asks for a model.', kind: 'text', current: () => rerank('url'), validate: loopback },
+                { id: 'rerank-model', title: 'Reranker model', description: 'Which model the reranker server should use. Required when a reranker address is set.', kind: 'text', current: () => rerank('model') },
+                { id: 'infer-device', title: 'Inference device', description: 'auto lets the local server choose (normally GPU when available, CPU otherwise); gpu requests full GPU offload; cpu forces CPU. Applies to Ollama embeddings; reranking stays server-side.', kind: 'text', current: () => s.inference.device, validate: value => ['auto', 'gpu', 'cpu'].includes(value) ? null : 'Use auto, gpu or cpu' },
+                { id: 'infer-timeout', title: 'Inference timeout (ms)', description: 'How long one embedding or rerank request may take before it is treated as failed (5000-300000). Raise it for CPU-only servers or very large batches.', kind: 'number', current: () => String(s.inference.timeoutMs), validate: positiveInt(5000, 300000) },
+                { id: 'infer-fallback', title: 'CPU fallback after failure', description: 'cpu: if a GPU request fails or times out, retry the same batch once on CPU. off: report the failure instead. Never retries a cancellation or a client error.', kind: 'text', current: () => s.inference.fallback, validate: value => ['cpu', 'off'].includes(value) ? null : 'Use cpu or off' },
+                { id: 'infer-keep-alive', title: 'Model keep-alive', description: 'Optional Ollama keep_alive duration such as 5m or 0. Keeping a small model loaded avoids reload delays; blank uses the server default.', kind: 'text', current: () => s.inference.keepAlive ?? '' },
+                { id: 'max-files', title: 'Maximum indexed files', description: 'Indexing stops if a workspace has more files than this (100-200000). Raise it for very large monorepos; lower it to bound memory.', kind: 'number', current: () => String(s.limits.files), validate: positiveInt(100, 200000) },
+                { id: 'max-source-bytes', title: 'Maximum total source size', description: 'Total bytes of source allowed in the index. Raise for huge repos; the default is 64 MiB.', kind: 'number', current: () => String(s.limits.sourceBytes), validate: positiveInt(1024 * 1024, 512 * 1024 * 1024) },
+                { id: 'max-lines', title: 'Maximum indexed lines', description: 'Total source lines allowed in the index (10000-5000000). Raise for huge repos; lower to bound memory.', kind: 'number', current: () => String(s.limits.lines), validate: positiveInt(10000, 5000000) },
+                { id: 'max-chunks', title: 'Maximum index chunks', description: 'Upper bound on the code fragments stored in the index (1000-1000000). Each chunk is a searchable piece such as a function body.', kind: 'number', current: () => String(s.limits.chunks), validate: positiveInt(1000, 1000000) },
+                { id: 'semantic-files', title: 'Compiler graph file limit', description: 'Maximum TS/JS files the compiler graph may load (100-20000). Beyond it the graph is bounded and text search covers the rest.', kind: 'number', current: () => String(s.semanticLimits.files), validate: positiveInt(100, 20000) },
+                { id: 'semantic-bytes', title: 'Compiler graph size limit', description: 'Bytes of source the compiler graph may load. Raise for large TypeScript monorepos.', kind: 'number', current: () => String(s.semanticLimits.bytes), validate: positiveInt(1024 * 1024, 128 * 1024 * 1024) },
+                { id: 'semantic-edges', title: 'Compiler graph edge limit', description: 'Maximum call/reference connections stored (1000-500000). Raise for deeper cross-package analysis.', kind: 'number', current: () => String(s.semanticLimits.edges), validate: positiveInt(1000, 500000) },
+                { id: 'semantic-visits', title: 'Compiler graph work limit', description: 'Maximum compiler nodes visited per build (10000-10000000). Higher allows deeper analysis at the cost of indexing time.', kind: 'number', current: () => String(s.semanticLimits.visits), validate: positiveInt(10000, 10000000) },
             ];
             const action = await context.ui.dialog.select({ title: 'Apex settings', options: [
                     ...fields.map(f => ({ title: f.title, description: `${f.current() || 'unset'} · ${f.description}`, value: f.id })),
@@ -251,9 +349,67 @@ export default Plugin.define({
             if (!field)
                 return;
             let value: string | undefined;
+            // Extra keys applied together with the edited field (for example the
+            // revision and dimension needed to activate a newly chosen model).
+            const companion: Record<string, string | number> = {};
             if (field.kind === 'boolean') {
-                const picked = await context.ui.dialog.select({ title: field.title, options: [{ title: 'On', value: 'on' }, { title: 'Off', value: 'off' }] });
+                const picked = await context.ui.dialog.select({ title: field.title, options: field.id === 'embed-api'
+                        ? [{ title: 'Ollama (/api/embed)', value: 'ollama' }, { title: 'OpenAI-compatible (/v1/embeddings)', value: 'openai' }]
+                        : [{ title: 'On', value: 'on' }, { title: 'Off', value: 'off' }] });
                 value = picked;
+            }
+            else if (field.id === 'embed-model' || field.id === 'rerank-model') {
+                const isRerank = field.id === 'rerank-model';
+                const url = isRerank ? rerank('url') : embed('url');
+                const currentValue = isRerank ? rerank('model') : embed('model');
+                if (!url) {
+                    await context.ui.dialog.alert({ title: field.title, message: `Set the ${isRerank ? 'reranker' : 'embedding'} server address first. Apex will then list the models that server offers.` });
+                    return;
+                }
+                value = await discoverModel(field.title, url, currentValue);
+                // A model only becomes active with a revision and dimension, so
+                // collect them now instead of failing after the edit.
+                if (!isRerank && value) {
+                    let revision = embed('revision'), dimension = embed('dimension');
+                    if (!revision) {
+                        revision = await context.ui.dialog.prompt({ title: 'Embedding model revision', description: 'A stable label for these exact model weights, such as a version tag or commit hash. Required to activate the model.', placeholder: 'e.g. 0.6b-v1' }) ?? '';
+                        if (!revision) {
+                            context.ui.toast.show({ message: 'A revision is required to enable the embedding model', variant: 'warning' });
+                            return;
+                        }
+                    }
+                    if (!dimension && url) {
+                        const detected = await detectDimension(url, value, embed('api'));
+                        dimension = detected || await context.ui.dialog.prompt({ title: 'Embedding vector size', description: 'Could not detect it automatically. Enter the model output size (1-4096).' }) || '';
+                    }
+                    if (!dimension) {
+                        context.ui.toast.show({ message: 'The vector size is required to enable the embedding model', variant: 'warning' });
+                        return;
+                    }
+                    companion.APEX_V2_EMBED_REVISION = revision;
+                    companion.APEX_V2_EMBED_DIM = Number(dimension);
+                }
+            }
+            else if (field.id === 'embed-dim') {
+                const url = embed('url'), model = embed('model');
+                if (url && model) {
+                    const picked = await context.ui.dialog.select({ title: field.title, options: [{ title: 'Detect automatically', description: `Ask ${url} for the output size of ${model}`, value: 'detect' }, { title: 'Enter manually', value: 'manual' }] });
+                    if (picked === 'detect') {
+                        const detected = await detectDimension(url, model, embed('api'));
+                        value = detected || undefined;
+                        if (value)
+                            context.ui.toast.show({ message: `Detected vector size ${value}` });
+                    }
+                    else if (picked === 'manual') {
+                        value = await context.ui.dialog.prompt({ title: field.title, description: field.description, value: embed('dimension') });
+                    }
+                    else
+                        return;
+                }
+                else {
+                    await context.ui.dialog.alert({ title: field.title, message: 'Set the embedding server address and model first, or enter the vector size manually.' });
+                    value = await context.ui.dialog.prompt({ title: field.title, description: field.description, value: embed('dimension') });
+                }
             }
             else {
                 value = await context.ui.dialog.prompt({ title: field.title, description: field.description, placeholder: field.current() || undefined, value: field.current() || undefined });
@@ -265,17 +421,39 @@ export default Plugin.define({
                 await context.ui.dialog.alert({ title: field.title, message: invalid });
                 return;
             }
+            // Setting a reranker address without a model would be rejected by the
+            // engine, so ask for one now.
+            if (field.id === 'rerank-url' && value && !rerank('model')) {
+                const picked = await discoverModel('Reranker model', value, '');
+                if (!picked) {
+                    context.ui.toast.show({ message: 'A reranker model is required when an address is set', variant: 'warning' });
+                    return;
+                }
+                companion.APEX_V2_RERANK_MODEL = picked;
+            }
             const patch: Record<string, string | number | boolean> = {};
+            const num = (v: string) => v === '' ? '' : Number(v);
             switch (field.id) {
                 case 'auto':
+                    patch.APEX_V2_AUTO = value === 'on' ? '1' : '0';
+                    break;
                 case 'semantic':
-                    patch[field.id === 'auto' ? 'APEX_V2_AUTO' : 'APEX_V2_SEMANTIC'] = value === 'on' ? '1' : '0';
+                    patch.APEX_V2_SEMANTIC = value === 'on' ? '1' : '0';
                     break;
                 case 'poll':
-                    patch.APEX_V2_POLL_MS = Number(value);
+                    patch.APEX_V2_POLL_MS = num(value);
                     break;
                 case 'excludes':
-                    patch.APEX_V2_EXCLUDE = value;
+                    patch.APEX_V2_EXCLUDE = value.split(',').map(part => part.trim().replace(/\/+$/, '')).filter(Boolean).join(',');
+                    break;
+                case 'cache-keep':
+                    patch.APEX_V2_CACHE_KEEP = num(value);
+                    break;
+                case 'cache-max-age':
+                    patch.APEX_V2_CACHE_MAX_AGE_DAYS = num(value);
+                    break;
+                case 'embed-url':
+                    patch.APEX_V2_EMBED_URL = normalizeEmbedUrl(value, embed('api'));
                     break;
                 case 'embed-model':
                     patch.APEX_V2_EMBED_MODEL = value;
@@ -284,10 +462,33 @@ export default Plugin.define({
                     patch.APEX_V2_EMBED_REVISION = value;
                     break;
                 case 'embed-dim':
-                    patch.APEX_V2_EMBED_DIM = value;
+                    patch.APEX_V2_EMBED_DIM = num(value);
                     break;
-                case 'embed-url':
-                    patch.APEX_V2_EMBED_URL = value;
+                case 'embed-api': {
+                    patch.APEX_V2_EMBED_API = value;
+                    // Keep the URL path consistent with the selected protocol.
+                    const currentUrl = embed('url');
+                    try {
+                        const url = new URL(currentUrl);
+                        if (url.pathname === '/api/embed' || url.pathname === '/v1/embeddings') {
+                            url.pathname = value === 'openai' ? '/v1/embeddings' : '/api/embed';
+                            patch.APEX_V2_EMBED_URL = url.toString();
+                        }
+                    }
+                    catch { /* no URL yet; nothing to keep in sync */ }
+                    break;
+                }
+                case 'embed-batch':
+                    patch.APEX_V2_BATCH = num(value);
+                    break;
+                case 'embed-max-vectors':
+                    patch.APEX_V2_MAX_VECTORS = num(value);
+                    break;
+                case 'embed-doc-prefix':
+                    patch.APEX_V2_DOC_PREFIX = value;
+                    break;
+                case 'embed-query-prefix':
+                    patch.APEX_V2_QUERY_PREFIX = value;
                     break;
                 case 'rerank-url':
                     patch.APEX_V2_RERANK_URL = value;
@@ -295,18 +496,45 @@ export default Plugin.define({
                 case 'rerank-model':
                     patch.APEX_V2_RERANK_MODEL = value;
                     break;
+                case 'infer-device':
+                    patch.APEX_V2_INFER_DEVICE = value;
+                    break;
+                case 'infer-timeout':
+                    patch.APEX_V2_INFER_TIMEOUT_MS = Number(value);
+                    break;
+                case 'infer-fallback':
+                    patch.APEX_V2_INFER_FALLBACK = value;
+                    break;
+                case 'infer-keep-alive':
+                    patch.APEX_V2_INFER_KEEP_ALIVE = value;
+                    break;
                 case 'max-files':
                     patch.APEX_V2_MAX_FILES = Number(value);
+                    break;
+                case 'max-source-bytes':
+                    patch.APEX_V2_MAX_SOURCE_BYTES = Number(value);
                     break;
                 case 'max-lines':
                     patch.APEX_V2_MAX_LINES = Number(value);
                     break;
+                case 'max-chunks':
+                    patch.APEX_V2_MAX_CHUNKS = Number(value);
+                    break;
                 case 'semantic-files':
                     patch.APEX_V2_SEMANTIC_FILES = Number(value);
                     break;
+                case 'semantic-bytes':
+                    patch.APEX_V2_SEMANTIC_BYTES = Number(value);
+                    break;
+                case 'semantic-edges':
+                    patch.APEX_V2_SEMANTIC_EDGES = Number(value);
+                    break;
+                case 'semantic-visits':
+                    patch.APEX_V2_SEMANTIC_VISITS = Number(value);
+                    break;
             }
             try {
-                await applySetting(patch);
+                await applySetting({ ...patch, ...companion });
             }
             catch (error) {
                 if (same(loc))
@@ -476,7 +704,7 @@ export default Plugin.define({
                     { title: 'Search policy', value: 'policy' },
                     { title: 'Outline file or workspace', value: 'outline' },
                     { title: 'Index and inference settings', value: 'settings' },
-                    { title: 'Refresh changed files', value: 'refresh', disabled: s.paused },
+                    { title: 'Refresh index (full rescan)', value: 'refresh', disabled: s.paused },
                     { title: 'Pause background indexing', value: 'pause', disabled: s.paused },
                     { title: 'Resume and reconcile', value: 'resume', disabled: !s.paused },
                     { title: 'Rebuild this workspace index', value: 'rebuild' },

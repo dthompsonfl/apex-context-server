@@ -2,6 +2,28 @@
 
 Local-first code indexing, exact symbol and literal lookup, code-aware BM25, compiler references/calls, optional semantic embeddings and reranking, native TUI status and management. This is a revised, executable implementation with locally tested engine/worker/installer behavior. Read [the release ledger](../../docs/APEX_V2_MIGRATION.md) for unverified host gates and remaining research work. It preserves the original V1/MCP server.
 
+## Make it available everywhere (global install)
+
+The package is installable globally (it is no longer private and ships a CLI binary):
+
+```sh
+npm install -g @vantus/apex-opencode-v2   # once published
+apex-index status                          # standalone CLI: status|refresh|search|map|outline|refactor
+```
+
+Then register the plugin in your **user** OpenCode config once, either by running the packaged installer:
+
+```sh
+node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install --user --dry-run
+node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install --user
+```
+
+or by adding the package name to `plugins` in `~/.config/opencode/opencode.json`. From a checkout, run `node opencode/v2/install.mjs install --user` instead. `--user` is explicit opt-in; project scope remains the default. Uninstall with the same scope and `uninstall --user`.
+
+## Automatic indexing by session location
+
+Once registered, no manual indexing step is required: for every workspace an OpenCode session opens, the plugin starts one engine worker for that canonical directory, scans it, and keeps it fresh with a recursive watcher plus periodic full reconciliation (dirty markers survive restarts). The TUI status, sidebar and footer are scoped to the session's location, so switching sessions or worktrees shows that workspace's index. Indexes live under `~/.cache/apex-code-intelligence-v2/<hash-of-workspace>/` (honoring `XDG_CACHE_HOME`), and old unused workspace indexes are pruned automatically (`APEX_V2_CACHE_KEEP`, `APEX_V2_CACHE_MAX_AGE_DAYS`) so the cache never grows without bound. A live session's index is never pruned.
+
 ## Install and validate
 
 Run from the patched Apex repository, with Node 22.13+ and Git:
@@ -46,7 +68,11 @@ The manifest is `.apex-v2-install.json` in the config directory (private, no ful
 
 The right sidebar and footer poll location-scoped status; file and vector progress come from actual worker counters. Session-specific slot props prevent stale status from another tab being reused. Controls are disabled when the workspace cannot be resolved.
 
-Runtime settings changed from the TUI are validated against the same bounds as worker startup, applied live (exclusions purge removed files, inference profile changes invalidate incompatible vectors, watcher cadence restarts), and persisted through host storage so they survive restarts. `Reset all TUI overrides` returns to the host/plugin configuration; blanking one field falls back to the engine default. Search policy is stored in the TUI's durable local store. Restart the host for environment/model configuration changes made outside the TUI. A rebuild deletes only this workspace's derived V2 index and vectors, not source or V1 data. Rebuild is refused if a search is active.
+Runtime settings changed from the TUI are validated against the same bounds as worker startup, applied live (exclusions purge removed files, inference profile changes invalidate incompatible vectors, watcher cadence restarts), and persisted through host storage so they survive restarts. `Reset all TUI overrides` returns to the host/plugin configuration; blanking one field falls back to the engine default. Search policy is stored in the TUI's durable local store.
+
+Model setup is guided: enter the embedding server address (for example `http://127.0.0.1:11434`), then the model picker lists what that server actually serves (Ollama `/api/tags` or OpenAI-compatible `/v1/models`), and the vector size can be detected automatically by probing the model. The reranker model is discovered the same way from its endpoint. See [the settings reference](docs/SETTINGS_REFERENCE.md) for a plain-language explanation of every setting.
+
+Restart the host for environment/model configuration changes made outside the TUI. A rebuild deletes only this workspace's derived V2 index and vectors, not source or V1 data. Rebuild is refused if a search is active.
 
 Agent tools: `apex_search`, `apex_symbol`, `apex_trace`, `apex_impact`, `apex_context`, `apex_map`, `apex_outline`, `apex_refactor`. The search interface accepts `query`, `mode`, `prefix` (repo-relative file or directory), `limit` (1–20), `maxChars` (1500–40000, default 24000) and `depth` (1–3, multi-hop graph expansion). Modes: `auto`, `symbol`, `literal`, `lexical`, `dense`, `hybrid`, `trace`, `impact`, `context`. Query intent is classified deterministically (quoted literals, stack traces, symbols, paths, impact/trace/context language, natural language) and the chosen mode and reason are returned in `notes`. Dense-only reports unavailable rather than substituting lexical. Graph relationships identify source/target lines, direction, hop and whether compiler or syntactic. `apex_outline` returns file or directory structure without full source, and `apex_refactor` returns a read-only rename plan with definitions, grouped references, importers, related tests and risk. Always verify source before editing. Normal read/grep/glob tools remain available.
 
@@ -84,7 +110,9 @@ Only `APEX_V2_*` keys are forwarded to the worker; process environment values re
 | `APEX_V2_AUTO` | `1`; `0` disables watcher/polling after initial scan |
 | `APEX_V2_POLL_MS` | 15000, 1000–120000; periodic full reconciliation |
 | `APEX_V2_SEMANTIC` | `1`; `0` disables compiler graph, preserving syntax/lexical retrieval |
-| `APEX_V2_EXCLUDE` | Comma-separated relative file/directory prefixes; restart to change |
+| `APEX_V2_EXCLUDE` | Comma-separated relative file/directory prefixes; applies live from the TUI |
+| `APEX_V2_CACHE_KEEP` | 8, range 1–64; recent workspace indexes kept on disk |
+| `APEX_V2_CACHE_MAX_AGE_DAYS` | 30, range 1–365; unused workspace indexes older than this are pruned |
 | `APEX_V2_EMBED_MODEL` | Unset: dense off; exact local model ID |
 | `APEX_V2_EMBED_REVISION` | Required when enabled; immutable weights/revision |
 | `APEX_V2_EMBED_DIM` | Required when enabled; actual dimension 1–4096 |
@@ -95,6 +123,10 @@ Only `APEX_V2_*` keys are forwarded to the worker; process environment values re
 | `APEX_V2_MAX_VECTORS` | 10000, range 1–50000, with 64 MiB bound |
 | `APEX_V2_RERANK_URL` | Unset; exact local endpoint receiving `{model,query,documents,top_n}` |
 | `APEX_V2_RERANK_MODEL` | Required when reranking enabled |
+| `APEX_V2_INFER_DEVICE` | `auto`; `gpu` requests full GPU offload and `cpu` forces CPU. Ollama embeddings only; reranking stays server-side |
+| `APEX_V2_INFER_TIMEOUT_MS` | 30000, range 5000–300000; per-request inference timeout |
+| `APEX_V2_INFER_FALLBACK` | `cpu`; one bounded CPU retry after an HTTP 5xx or timeout, `off` disables |
+| `APEX_V2_INFER_KEEP_ALIVE` | Unset; optional Ollama keep-alive duration such as `5m` |
 | `APEX_V2_MAX_FILES` | 30000, range 100–200000; workspace file budget |
 | `APEX_V2_MAX_SOURCE_BYTES` | 64 MiB, range 1 MiB–512 MiB; source budget |
 | `APEX_V2_MAX_LINES` | 250000, range 10000–5000000; line budget |
@@ -104,7 +136,13 @@ Only `APEX_V2_*` keys are forwarded to the worker; process environment values re
 | `APEX_V2_SEMANTIC_EDGES` | 60000, range 1000–500000; compiler edge budget |
 | `APEX_V2_SEMANTIC_VISITS` | 900000, range 10000–10000000; compiler node-visit budget |
 
-Inspect actual local model metadata before configuring. Do not guess dimensions or prefixes. Profile identity includes model, pinned revision, API, URL, dimensions and instructions; profile changes invalidate incompatible vectors. Local inference errors do not disable exact or lexical search. Reconcile after changing model configuration.
+Inspect actual local model metadata before configuring. Do not guess dimensions or prefixes. Profile identity includes model, pinned revision, API, URL, dimensions and instructions; profile changes invalidate incompatible vectors. Device, keep-alive, timeout and fallback do not change vector identity. Local inference errors do not disable exact or lexical search. Reconcile after changing model configuration.
+
+### GPU and CPU
+
+Apex does not execute model weights: CUDA or CPU selection belongs to the local inference server. Ollama already uses the GPU when it can and falls back to CPU otherwise; `APEX_V2_INFER_DEVICE=auto` (the default) preserves that. `gpu` sends `num_gpu: 999` (all layers) and `cpu` sends `num_gpu: 0`; the server may still partially offload when the model does not fit. `APEX_V2_INFER_FALLBACK=cpu` retries one failed (HTTP 5xx or timed-out) batch on CPU and reports `embeddingDevice: "cpu"` in status plus a `cpu fallback` note in dense search. It never retries a cancellation or a 4xx.
+
+Verify the server, not Apex: run `nvidia-smi`, then `curl -s http://127.0.0.1:11434/api/ps` and check `size_vram` against `size` for each model (equal means GPU, zero means CPU, less means partial). `node doctor.mjs` reports the GPU and the loaded models' device when an embedding endpoint is configured. Server-side settings such as `CUDA_VISIBLE_DEVICES`, `OLLAMA_KEEP_ALIVE`, `OLLAMA_MAX_LOADED_MODELS`, `OLLAMA_NUM_PARALLEL`, flash attention and KV-cache type remain the operator's responsibility; Apex cannot force CUDA into a server built without it.
 
 ## Tests and benchmarks
 
@@ -116,7 +154,7 @@ node opencode/v2/doctor.mjs
 node opencode/v2/host-smoke.mjs
 ```
 
-`test/settings.test.mjs` covers runtime settings validation and a real worker applying, persisting and resetting overrides. `test/worker.test.mjs` drives the actual child worker lifecycle.
+`test/settings.test.mjs` covers runtime settings validation and a real worker applying, persisting and resetting overrides. `test/discovery.test.mjs` covers endpoint model listing and embedding-dimension probing against real local HTTP servers. `test/worker.test.mjs` drives the actual child worker lifecycle.
 
 For a frozen real corpus, supply a JSON array of `{ "query": "...", "relevant": ["src/path.ts"], "mode": "impact" }` judgments:
 

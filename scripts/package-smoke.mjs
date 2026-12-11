@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { access, cp, mkdtemp, mkdir, rm } from "node:fs/promises";
+import { access, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,9 @@ try {
   const packed = await exec("npm", ["pack", "--json", "--pack-destination", packDir], {
     cwd: repo, timeout: 60000, maxBuffer: 3_000_000,
   });
-  const items = JSON.parse(packed.stdout);
+  // npm <= 11 prints an array; npm 12 prints an object keyed by package name.
+  const parsed = JSON.parse(packed.stdout);
+  const items = Array.isArray(parsed) ? parsed : Object.values(parsed);
   assert.equal(items.length, 1, "Expected exactly one npm tarball");
   const tarball = path.join(packDir, items[0].filename);
   await access(tarball);
@@ -36,7 +38,13 @@ try {
   const executable = path.join(installDir, "node_modules", ".bin",
     process.platform === "win32" ? "apex-context-server.cmd" : "apex-context-server");
   await Promise.all([access(entry), access(executable)]);
-  await cp(path.join(pkg, "examples/demo-workspace"), workspace, { recursive: true });
+  // The package still ships the demo workspace; assert that separately instead
+  // of indexing it, so the smoke stays fast regardless of its size.
+  await access(path.join(pkg, "examples/demo-workspace"));
+  await mkdir(path.join(workspace, "apps/web/src/components"), { recursive: true });
+  await writeFile(path.join(workspace, "apps/web/src/components/Button.tsx"),
+    'export function Button() { return <button>Save</button>; }\n');
+  await writeFile(path.join(workspace, "package.json"), '{"name":"apex-package-smoke"}\n');
   client = new Client({ name: "apex-installed-bin-smoke", version: "1.0.0" }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: executable, cwd: workspace,

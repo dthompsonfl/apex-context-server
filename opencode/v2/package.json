@@ -1,13 +1,26 @@
 {
   "name": "@vantus/apex-opencode-v2",
   "version": "0.2.0",
-  "private": true,
+  "description": "Local-first code intelligence for OpenCode: AST/SQLite indexing, hybrid retrieval, compiler graph, native TUI.",
   "type": "module",
   "exports": {
     ".": "./index.ts",
     "./tui": "./tui.tsx",
     "./rpc": "./rpc.ts"
   },
+  "bin": {
+    "apex-index": "./cli.mjs"
+  },
+  "files": [
+    "*.ts",
+    "*.tsx",
+    "*.mjs",
+    "*.d.mts",
+    "*.sh",
+    "engine",
+    "docs",
+    "README.md"
+  ],
   "engines": {
     "node": ">=22.13.0"
   },

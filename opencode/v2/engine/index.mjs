@@ -6,6 +6,7 @@ import { setImmediate as yieldLoop } from 'node:timers/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { sha, LIMITS, safeRead, discover, revision, cleanQuery, redact, validatePrefix, contains } from './policy.mjs';
+import { DEFAULT_CACHE_KEEP, DEFAULT_CACHE_MAX_AGE_DAYS, defaultCacheDir, pruneWorkspaceCaches } from './cache.mjs';
 import { parse, parserVersion, tokens, queryTerms, importBase } from './parser.mjs';
 import { embed, rerank, cosine } from './inference.mjs';
 import { compileRelationships, semanticVersion } from './semantic.mjs';
@@ -133,7 +134,7 @@ async function lockOwnerGone(lock, root) {
     }
 }
 export class ApexIndex {
-    static async open(root, config, { cacheDir = path.join(os.homedir(), '.cache', 'apex-code-intelligence-v2'), onStatus = () => { } } = {}) {
+    static async open(root, config, { cacheDir = defaultCacheDir(), onStatus = () => { } } = {}) {
         root = await realpath(root);
         const info = await lstat(root);
         if (!info.isDirectory())
@@ -144,6 +145,13 @@ export class ApexIndex {
         await privateDir(folder);
         if (contains(root, folder))
             throw new Error('Cache cannot be inside indexed workspace');
+        // Keep the cache bounded: prune least-recently-used workspace indexes that
+        // are not live. Failure to prune must never block indexing.
+        const cache = await pruneWorkspaceCaches(cacheDir, {
+            current: folder,
+            keep: config.cacheKeep ?? DEFAULT_CACHE_KEEP,
+            maxAgeMs: (config.cacheMaxAgeDays ?? DEFAULT_CACHE_MAX_AGE_DAYS) * 24 * 60 * 60 * 1000,
+        }).catch(() => null);
         const lock = path.join(folder, 'writer.lock');
         let handle;
         const token = randomUUID();
@@ -169,7 +177,7 @@ export class ApexIndex {
             db = new DatabaseSync(file);
             await chmod(file, 0o600);
             init(db);
-            return new ApexIndex(root, config, db, lock, folder, onStatus);
+            return new ApexIndex(root, config, db, lock, folder, onStatus, cache);
         }
         catch (e) {
             await handle?.close().catch(() => { });
@@ -178,7 +186,7 @@ export class ApexIndex {
             throw e;
         }
     }
-    constructor(root, config, db, lock, folder, onStatus) {
+    constructor(root, config, db, lock, folder, onStatus, cache = null) {
         this.root = root;
         this.config = config;
         this.db = db;
@@ -198,7 +206,7 @@ export class ApexIndex {
         this.watcher = null;
         this.closed = false;
         this.active = new Set();
-        this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null, settings: publicSettings(config) };
+        this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, embeddingDevice: null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null, settings: publicSettings(config), cache: cache ?? undefined };
         // Parse and policy changes invalidate file records; embedding profiles never mix.
         const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes }));
         const previous = db.prepare("SELECT value FROM meta WHERE key='parseProfile'").get()?.value;
@@ -252,8 +260,14 @@ export class ApexIndex {
             this.timer = null;
             this.watcher?.close();
             this.watcher = null;
+            // Cache policy changes apply immediately; the current workspace is kept.
+            this.s.cache = await pruneWorkspaceCaches(path.dirname(this.folder), {
+                current: this.folder,
+                keep: config.cacheKeep,
+                maxAgeMs: config.cacheMaxAgeDays * 24 * 60 * 60 * 1000,
+            }).catch(() => this.s.cache) ?? this.s.cache;
             this.counts();
-            this.publish({ settings: publicSettings(config), embedding: config.embed ? (this.s.embedding === 'disabled' ? 'pending' : this.s.embedding) : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, reranker: config.rerank?.model ?? null, semantic: config.semantic ? this.s.semantic === 'disabled' ? 'pending' : this.s.semantic : 'disabled' });
+            this.publish({ settings: publicSettings(config), cache: this.s.cache, embedding: config.embed ? (this.s.embedding === 'disabled' ? 'pending' : this.s.embedding) : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, embeddingDevice: null, reranker: config.rerank?.model ?? null, semantic: config.semantic ? this.s.semantic === 'disabled' ? 'pending' : this.s.semantic : 'disabled' });
             this.start();
             this.refresh({ full: true, queue: true }).catch(() => { });
             return this.status();
@@ -539,7 +553,7 @@ export class ApexIndex {
             const batch = select.all(cfg.profile, cfg.batch);
             if (!batch.length)
                 break;
-            const vectors = await embed(cfg, batch.map(c => cfg.docPrefix + sourceInput(c)), signal);
+            const vectors = await embed(cfg, batch.map(c => cfg.docPrefix + sourceInput(c)), signal, event => this.publish({ embeddingDevice: event.device }));
             checkAbort(signal);
             transaction(db, () => batch.forEach((c, i) => insert.run(cfg.profile, c.embed_key, vectors[i])));
             this.counts();
@@ -664,7 +678,8 @@ export class ApexIndex {
         const total = db.prepare(`SELECT count(*) n FROM chunks c WHERE ${scope}`).get(...params).n;
         if (!total || total > cfg.maxVectors || total * cfg.dimension * 4 > maxVectorsBytes)
             return { ids: [], note: 'unavailable or over budget' };
-        const [q] = await embed(cfg, [cfg.queryPrefix + query], signal);
+        let fallback = null;
+        const [q] = await embed(cfg, [cfg.queryPrefix + query], signal, event => { fallback = event.device; });
         const rows = db.prepare(`SELECT c.id,e.vector FROM chunks c JOIN embeddings e ON e.key=c.embed_key AND e.profile=? WHERE ${scope}`).all(cfg.profile, ...params);
         if (rows.length !== total)
             return { ids: [], note: 'incomplete or index changed during query' };
@@ -677,7 +692,7 @@ export class ApexIndex {
                 await yieldLoop();
         }
         scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
-        return { ids: scored.slice(0, limit).map(x => x.id), note: 'complete exact cosine' };
+        return { ids: scored.slice(0, limit).map(x => x.id), note: fallback ? `complete exact cosine; ${fallback} fallback after inference failure` : 'complete exact cosine' };
     }
     resolveBase(base) { if (!base)
         return null; const exts = ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '/index.ts', '/index.tsx', '/index.js', '/index.jsx']; const variants = [...new Set([base, ...(/\.[cm]?js$/.test(base) ? [base.replace(/\.[cm]?js$/, '')] : [])].flatMap(b => exts.map(x => b + x)))]; const get = this.db.prepare('SELECT path FROM files WHERE path=?'); if (get.get(base))
