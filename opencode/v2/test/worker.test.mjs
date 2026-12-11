@@ -79,3 +79,19 @@ test('real Git worktree and branch switches keep source isolated', async (t) => 
     assert.equal((await a.search({ query: 'branchOnly', mode: 'symbol' })).results[0].path, 'a.ts');
     assert.notEqual(a.status().revision, b.status().revision);
 });
+
+test('a killed worker restarts and recovers its stale writer lock', async (t) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'apex-worker-restart-')), root = path.join(dir, 'repo'), home = path.join(dir, 'home');
+    await mkdir(root);
+    await mkdir(home);
+    execFileSync('git', ['init', '-q', root]);
+    await writeFile(path.join(root, 'example.ts'), 'export function restartLookup() { return 1; }');
+    const client = new WorkerClient(root, { node: process.execPath, env: { ...process.env, HOME: home, USERPROFILE: home, APEX_V2_AUTO: '0', APEX_V2_EMBED_MODEL: '' } });
+    t.after(async () => { await client.close(); await rm(dir, { recursive: true, force: true }); });
+    await waitFor(() => client.status.phase === 'ready');
+    const oldPid = client.child.pid;
+    client.child.kill('SIGKILL');
+    await waitFor(() => client.child?.pid !== oldPid && client.status.phase === 'ready', 25000);
+    const response = await client.call('search', { query: 'restartLookup', mode: 'lexical' });
+    assert.equal(response.results[0].path, 'example.ts');
+});

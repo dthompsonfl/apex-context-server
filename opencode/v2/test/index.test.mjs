@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, unlink, rename, symlink, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { ApexIndex, classify } from '../engine/index.mjs';
 import { configFromEnv, encodeVector, cosine } from '../engine/inference.mjs';
@@ -272,4 +272,22 @@ test('large-repository and semantic budgets are configurable but bounded', () =>
     assert.equal(cfg.semanticLimits.files, 250);
     assert.throws(() => configFromEnv({ APEX_V2_MAX_FILES: '10' }), /bounded integer/);
     assert.throws(() => configFromEnv({ APEX_V2_SEMANTIC_EDGES: '999999999' }), /bounded integer/);
+});
+
+test('a stale writer lock from a dead process is recovered but a live or malformed lock is kept', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    await f.put('a.ts', 'export function staleLockProbe() {}');
+    const first = await f.open();
+    const folder = first.folder, lock = path.join(folder, 'writer.lock');
+    await first.close();
+    const dead = spawnSync(process.execPath, ['-e', '']);
+    await writeFile(lock, JSON.stringify({ pid: dead.pid, token: 'test', root: f.root }));
+    const recovered = await ApexIndex.open(f.root, configFromEnv({ APEX_V2_AUTO: '0' }), { cacheDir: f.cacheDir });
+    t.after(() => recovered.close());
+    assert.equal((await recovered.refresh()).files, 1);
+    await assert.rejects(ApexIndex.open(f.root, configFromEnv({ APEX_V2_AUTO: '0' }), { cacheDir: f.cacheDir }), /already owned/);
+    await recovered.close();
+    await writeFile(lock, 'not a lock record');
+    await assert.rejects(ApexIndex.open(f.root, configFromEnv({ APEX_V2_AUTO: '0' }), { cacheDir: f.cacheDir }), /already owned/);
+    assert.equal(await readFile(lock, 'utf8'), 'not a lock record');
 });

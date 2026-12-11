@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir, realpath, lstat, open, unlink, chmod } from 'node:fs/promises';
+import { mkdir, realpath, lstat, open, unlink, chmod, readFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
@@ -79,6 +79,58 @@ async function privateDir(base) { await mkdir(base, { recursive: true, mode: 0o7
     throw new Error('Index directory must be canonical'); if (process.platform !== 'win32' && (info.mode & 0o077))
     throw new Error('Index directory must be private (0700)'); if (typeof process.getuid === 'function' && info.uid !== process.getuid())
     throw new Error('Index directory is not owned by the current user'); }
+async function acquireLock(lock, root) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            return await open(lock, 'wx', 0o600);
+        }
+        catch (e) {
+            if (e.code !== 'EEXIST')
+                throw e;
+            if (attempt === 0 && await lockOwnerGone(lock, root)) {
+                await unlink(lock).catch(() => { });
+                continue;
+            }
+            throw new Error('Index already owned by another process or a stale writer.lock; see recovery guide');
+        }
+    }
+    throw new Error('Index lock could not be acquired');
+}
+/** Only removes a lock whose recorded owner PID is gone and whose root matches this workspace. */
+async function lockOwnerGone(lock, root) {
+    let text;
+    try {
+        text = await readFile(lock, 'utf8');
+    }
+    catch {
+        return false;
+    }
+    if (!text.trim()) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+        try {
+            text = await readFile(lock, 'utf8');
+        }
+        catch {
+            return false;
+        }
+    }
+    let record;
+    try {
+        record = JSON.parse(text);
+    }
+    catch {
+        return false;
+    }
+    if (!record || !Number.isInteger(record.pid) || record.pid <= 0 || typeof record.root !== 'string' || path.resolve(record.root) !== root)
+        return false;
+    try {
+        process.kill(record.pid, 0);
+        return false;
+    }
+    catch (e) {
+        return e.code === 'ESRCH';
+    }
+}
 export class ApexIndex {
     static async open(root, config, { cacheDir = path.join(os.homedir(), '.cache', 'apex-code-intelligence-v2'), onStatus = () => { } } = {}) {
         root = await realpath(root);
@@ -94,14 +146,7 @@ export class ApexIndex {
         const lock = path.join(folder, 'writer.lock');
         let handle;
         const token = randomUUID();
-        try {
-            handle = await open(lock, 'wx', 0o600);
-        }
-        catch (e) {
-            if (e.code === 'EEXIST')
-                throw new Error('Index already owned by another process or a stale writer.lock; see recovery guide');
-            throw e;
-        }
+        handle = await acquireLock(lock, root);
         let db;
         try {
             await handle.writeFile(JSON.stringify({ pid: process.pid, token, root }));
