@@ -8,7 +8,19 @@ export function configFromEnv(env = process.env) {
     for (const x of excludes)
         if (x.startsWith('/') || x.includes('\\') || x.split('/').some(p => !p || p === '.' || p === '..'))
             throw new Error('Invalid exclusion prefix');
-    const cfg = { excludes: [...new Set(excludes)].sort(), pollMs: boundedInt(env.APEX_V2_POLL_MS, 15000, 1000, 120000), auto: env.APEX_V2_AUTO !== '0', semantic: env.APEX_V2_SEMANTIC !== '0', embed: null, rerank: null };
+    const cfg = { excludes: [...new Set(excludes)].sort(), pollMs: boundedInt(env.APEX_V2_POLL_MS, 15000, 1000, 120000), auto: env.APEX_V2_AUTO !== '0', semantic: env.APEX_V2_SEMANTIC !== '0', embed: null, rerank: null,
+        limits: {
+            files: boundedInt(env.APEX_V2_MAX_FILES, 30000, 100, 200000),
+            sourceBytes: boundedInt(env.APEX_V2_MAX_SOURCE_BYTES, 64 * 1024 * 1024, 1024 * 1024, 512 * 1024 * 1024),
+            lines: boundedInt(env.APEX_V2_MAX_LINES, 250000, 10000, 5000000),
+            chunks: boundedInt(env.APEX_V2_MAX_CHUNKS, 100000, 1000, 1000000),
+        },
+        semanticLimits: {
+            files: boundedInt(env.APEX_V2_SEMANTIC_FILES, 1800, 100, 20000),
+            bytes: boundedInt(env.APEX_V2_SEMANTIC_BYTES, 12 * 1024 * 1024, 1024 * 1024, 128 * 1024 * 1024),
+            edges: boundedInt(env.APEX_V2_SEMANTIC_EDGES, 60000, 1000, 500000),
+            visits: boundedInt(env.APEX_V2_SEMANTIC_VISITS, 900000, 10000, 10000000),
+        } };
     if (env.APEX_V2_EMBED_MODEL) {
         if (!env.APEX_V2_EMBED_REVISION || !env.APEX_V2_EMBED_DIM)
             throw new Error('Embedding revision and dimensions are required');

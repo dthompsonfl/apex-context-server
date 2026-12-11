@@ -16,9 +16,11 @@ catch {
 export const semanticVersion = `compiler-${ts?.version ?? 'unavailable'}-1`;
 export const isScript = rel => /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(rel);
 const LIMIT = { files: 1800, bytes: 12 * 1024 * 1024, edges: 60000, visits: 900000 };
+const limitFrom = (value) => ({ ...LIMIT, ...(value && typeof value === 'object' ? value : {}) });
 /** Compiler-backed, in-memory resolution. No repository code, plugins, node_modules,
  * external configs or arbitrary compiler filesystem access are allowed. */
-export async function compileRelationships(root, records, excludes, signal) {
+export async function compileRelationships(root, records, excludes, signal, limits) {
+    const LIMIT = limitFrom(limits);
     if (!ts)
         return { state: 'unavailable', reason: 'TypeScript compiler is not installed', edges: [] };
     const scripts = records.filter(r => isScript(r.path));

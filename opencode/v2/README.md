@@ -63,6 +63,14 @@ node opencode/v2/cli.mjs map /absolute/path/to/project
 
 Set these variables on the **OpenCode server process**, not merely a remote TUI. For a managed server ensure its `PATH` resolves Node 22.13+ or set `APEX_V2_NODE_BIN` to the intended local Node executable. No hosted inference is configured. Only literal HTTP loopback addresses (`127.0.0.1`, `[::1]`) are accepted; redirects are rejected. Verify that the local service is not an unexpected external proxy.
 
+Settings can also travel through host plugin options, without changing the server process environment:
+
+```json
+{ "plugins": [{ "package": "/absolute/path/to/opencode/v2", "options": { "env": { "APEX_V2_EMBED_MODEL": "local-embed", "APEX_V2_EMBED_REVISION": "pinned-revision", "APEX_V2_EMBED_DIM": "1024", "APEX_V2_EMBED_URL": "http://127.0.0.1:11434/api/embed" } } }] }
+```
+
+Only `APEX_V2_*` keys are forwarded to the worker; process environment values remain the fallback.
+
 | Environment | Default / purpose |
 |---|---|
 | `APEX_V2_NODE_BIN` | `node`; explicit worker runtime path if necessary |

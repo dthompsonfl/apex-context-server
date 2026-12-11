@@ -12,11 +12,33 @@ import { compileRelationships, semanticVersion } from './semantic.mjs';
 const SCHEMA = 2;
 const MODES = new Set(['auto', 'lexical', 'dense', 'hybrid', 'symbol', 'trace', 'impact', 'context', 'literal']);
 const weights = { literal: { literal: 1 }, symbol: { exact: 3 }, trace: { exact: 2, lexical: 1, graph: 3 }, impact: { exact: 2, lexical: 1, graph: 3 }, lexical: { exact: 2, lexical: 1 }, dense: { dense: 1 }, hybrid: { exact: 2, lexical: 1, dense: 1, graph: .7 }, context: { exact: 2, lexical: 1, dense: 1, graph: 1.3 } };
-function route(query, mode) { if (mode !== 'auto')
-    return mode; if (/^(["']).+\1$/.test(query))
-    return 'literal'; if (/\b(impact|break|affected|dependents|callers|references)\b/i.test(query))
-    return 'impact'; if (/^[\w$]+(?:\.[\w$]+)*\(\)$/.test(query) || /^[\w$]+(?:\.[\w$]+)+$/.test(query))
-    return 'symbol'; return 'hybrid'; }
+const PATH_QUERY = /^(?:\.{0,2}\/)?(?:[\w@.-]+\/)+[\w@.-]+$|^[\w@./-]+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|py|go|rs|java|kt|sql|prisma|graphql|vue|svelte|astro)$/i;
+const STACK_QUERY = /(?:^|\s)at\s+[^\n]+\(?[^\s()]+:\d+(?::\d+)?\)?|(?:^|\s)[\w./-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java):\d+(?::\d+)?\b/;
+/** Deterministic query intent. Explicit modes are never overridden. */
+export function classify(query, requested = 'auto') {
+    if (requested !== 'auto')
+        return { mode: requested, reason: 'explicit mode' };
+    const q = query.trim();
+    if (/^(["']).+\1$/.test(q))
+        return { mode: 'literal', reason: 'quoted literal' };
+    if (STACK_QUERY.test(q))
+        return { mode: 'context', reason: 'stack trace or error location' };
+    if (/\b(impact|break(?:ing)?|affected|dependents?|callers?|references?|used by|who calls)\b/i.test(q))
+        return { mode: 'impact', reason: 'impact or caller intent' };
+    if (/\b(trace|call graph|call chain|imports?|importers?|flow|reaches?|depends on)\b/i.test(q))
+        return { mode: 'trace', reason: 'trace or flow intent' };
+    if (/\b(context|explain|understand|before editing|how does|where is|what does|architecture|overview)\b/i.test(q))
+        return { mode: 'context', reason: 'context or explanation intent' };
+    if (PATH_QUERY.test(q))
+        return { mode: 'symbol', reason: 'path-like query' };
+    if (/^[\w$]+(?:\.[\w$]+)*\(\)$/.test(q) || /^[\w$]+(?:\.[\w$]+)+$/.test(q))
+        return { mode: 'symbol', reason: 'qualified symbol' };
+    if (/^[A-Za-z_$][\w$]*$/.test(q) && /[A-Z_$]|\d/.test(q.slice(1)))
+        return { mode: 'symbol', reason: 'identifier-shaped token' };
+    if (/[(){}\[\];=<>!&|+*\\^%#@]/.test(q) && q.split(/\s+/).length <= 4)
+        return { mode: 'literal', reason: 'punctuation-heavy query' };
+    return { mode: 'hybrid', reason: 'natural-language or mixed query' };
+}
 function transaction(db, fn) { db.exec('BEGIN IMMEDIATE'); try {
     const value = fn();
     db.exec('COMMIT');
@@ -165,7 +187,7 @@ export class ApexIndex {
                     const rel = typeof file === 'string' ? file.split(path.sep).join('/') : null;
                     if (rel && /(^|\/)(?:\.git|node_modules|\.next|dist|coverage|build)(\/|$)/.test(rel))
                         return;
-                    if (!rel || rel.length > 1024 || this.db.prepare('SELECT count(*) n FROM dirty').get().n >= LIMITS.files)
+                    if (!rel || rel.length > 1024 || this.db.prepare('SELECT count(*) n FROM dirty').get().n >= this.config.limits.files)
                         this.fullRequested = true;
                     else
                         this.db.prepare('INSERT OR IGNORE INTO dirty VALUES(?)').run(rel);
@@ -296,7 +318,7 @@ export class ApexIndex {
         const dirty = new Set(this.db.prepare('SELECT path FROM dirty').all().map(r => r.path));
         this.db.exec('DELETE FROM dirty');
         const files = await discover(this.root, this.config.excludes, signal);
-        if (files.length > LIMITS.files)
+        if (files.length > this.config.limits.files)
             throw new Error('File budget exceeded; narrow exclusions');
         const old = new Map(db.prepare('SELECT * FROM files').all().map(f => [f.path, f]));
         const present = new Set(files);
@@ -326,7 +348,7 @@ export class ApexIndex {
                 break;
             p = next;
         } return false; };
-        const addBudget = (b, l) => { bytes += b; lines += l; if (bytes > LIMITS.sourceBytes || lines > LIMITS.lines)
+        const addBudget = (b, l) => { bytes += b; lines += l; if (bytes > this.config.limits.sourceBytes || lines > this.config.limits.lines)
             throw new Error('Source budget exceeded; index is partial, narrow exclusions'); };
         for (const rel of files) {
             checkAbort(signal);
@@ -362,7 +384,7 @@ export class ApexIndex {
                 invalidateSemantic();
                 const parsed = parse(rel, source.raw);
                 const oldChunks = db.prepare('SELECT count(*) n FROM chunks WHERE path=?').get(rel).n;
-                if (chunkCount - oldChunks + parsed.chunks.length > LIMITS.chunks)
+                if (chunkCount - oldChunks + parsed.chunks.length > this.config.limits.chunks)
                     throw new Error('Chunk budget exceeded; index is partial');
                 this.writeFile(rel, source, parsed);
                 chunkCount += parsed.chunks.length - oldChunks;
@@ -379,7 +401,7 @@ export class ApexIndex {
         if (this.config.semantic && !db.prepare("SELECT value FROM meta WHERE key='semanticReady'").get()) {
             this.publish({ phase: 'relationships', semantic: 'building' });
             try {
-                const result = await compileRelationships(this.root, db.prepare('SELECT path,hash,bytes FROM files ORDER BY path').all(), this.config.excludes, signal);
+                const result = await compileRelationships(this.root, db.prepare('SELECT path,hash,bytes FROM files ORDER BY path').all(), this.config.excludes, signal, this.config.semanticLimits);
                 checkAbort(signal);
                 transaction(db, () => { db.exec('DELETE FROM edges'); const insert = db.prepare('INSERT OR IGNORE INTO edges VALUES(?,?,?,?,?,?)'); for (const e of result.edges)
                     insert.run(e.from, e.fromLine, e.to, e.toLine, e.symbol, e.kind); if (['ready', 'partial', 'bounded', 'unavailable'].includes(result.state))
@@ -510,41 +532,56 @@ export class ApexIndex {
         }
         return [...out].slice(0, 40);
     }
-    graph(seedIds, mode, prefix = null) {
+    graph(seedIds, mode, prefix = null, depth = 1) {
         const db = this.db, chunk = db.prepare('SELECT path,start,end FROM chunks WHERE id=?'), first = db.prepare("SELECT id FROM chunks WHERE path=? ORDER BY CASE WHEN symbol<>'' THEN 0 ELSE 1 END,start LIMIT 2");
         const at = db.prepare('SELECT id FROM chunks WHERE path=? AND start<=? AND end>=? ORDER BY (end-start),start LIMIT 1');
         const forward = db.prepare("SELECT target AS path,target_line AS line,kind,symbol,source_line AS origin FROM edges WHERE source=? AND source_line BETWEEN ? AND ? ORDER BY CASE kind WHEN 'compiler call' THEN 0 ELSE 1 END,target,target_line LIMIT 80");
         const reverse = db.prepare("SELECT source AS path,source_line AS line,kind,symbol,target_line AS origin FROM edges WHERE target=? AND target_line BETWEEN ? AND ? ORDER BY CASE kind WHEN 'compiler call' THEN 0 ELSE 1 END,source,source_line LIMIT 80");
         const out = new Map(), inside = p => !prefix || p === prefix || p.startsWith(prefix + '/');
-        for (const id of seedIds.slice(0, 12)) {
-            const seed = chunk.get(id);
-            if (!seed)
-                continue;
-            const viaHash = db.prepare('SELECT hash FROM files WHERE path=?').get(seed.path)?.hash;
-            const generation = this.generation;
-            const directions = [[reverse, 'reverse'], ...(mode === 'impact' ? [] : [[forward, 'forward']])];
-            if (!this.pending && !this.s.dirtyFiles && ['ready', 'partial'].includes(this.s.semantic))
-                for (const [stmt, direction] of directions) {
-                    for (const r of stmt.all(seed.path, seed.start, seed.end)) {
-                        if (!inside(r.path))
-                            continue;
-                        const c = at.get(r.path, r.line, r.line);
-                        if (!c || c.id === id || out.has(c.id))
-                            continue;
-                        out.set(c.id, { reason: r.kind, direction, via: seed.path, viaHash, generation, symbol: r.symbol, line: r.line, originLine: r.origin });
-                        if (out.size >= 80)
-                            return out;
-                    }
-                }
-            for (const [target, reason] of this.neighbors(seed.path, true, mode !== 'impact')) {
-                if (!inside(target))
+        const maxDepth = Math.max(1, Math.min(3, Number(depth) || 1)), cap = maxDepth > 1 ? 160 : 80, generation = this.generation;
+        const seen = new Set(), initial = seedIds.slice(0, 12);
+        let frontier = [];
+        for (const id of initial) {
+            seen.add(id);
+            frontier.push(id);
+        }
+        for (let hop = 1; hop <= maxDepth && frontier.length && out.size < cap; hop++) {
+            const next = [];
+            for (const id of frontier) {
+                const seed = chunk.get(id);
+                if (!seed)
                     continue;
-                for (const c of first.all(target))
-                    if (!out.has(c.id))
-                        out.set(c.id, { reason, via: seed.path, viaHash, generation });
-                if (out.size >= 80)
-                    return out;
+                const viaHash = db.prepare('SELECT hash FROM files WHERE path=?').get(seed.path)?.hash;
+                const record = (c, info) => {
+                    if (!c || seen.has(c.id) || out.size >= cap)
+                        return;
+                    seen.add(c.id);
+                    out.set(c.id, { ...info, hop });
+                    next.push(c.id);
+                };
+                const directions = [[reverse, 'reverse'], ...(mode === 'impact' ? [] : [[forward, 'forward']])];
+                if (!this.pending && !this.s.dirtyFiles && ['ready', 'partial'].includes(this.s.semantic))
+                    for (const [stmt, direction] of directions) {
+                        for (const r of stmt.all(seed.path, seed.start, seed.end)) {
+                            if (!inside(r.path))
+                                continue;
+                            const c = at.get(r.path, r.line, r.line);
+                            if (c && c.id !== id)
+                                record(c, { reason: r.kind, direction, via: seed.path, viaHash, generation, symbol: r.symbol, line: r.line, originLine: r.origin });
+                            if (out.size >= cap)
+                                return out;
+                        }
+                    }
+                for (const [target, reason] of this.neighbors(seed.path, true, mode !== 'impact')) {
+                    if (!inside(target))
+                        continue;
+                    for (const c of first.all(target))
+                        record(c, { reason, via: seed.path, viaHash, generation });
+                    if (out.size >= cap)
+                        return out;
+                }
             }
+            frontier = next;
         }
         return out;
     }
