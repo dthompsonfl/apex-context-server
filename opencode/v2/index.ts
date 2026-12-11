@@ -2,6 +2,9 @@ import { Plugin } from '@opencode/plugin';
 import { realpath } from 'node:fs/promises';
 import { WorkerClient } from './client.mjs';
 import { ApexRPC, empty, searchInput, outlineInput, refactorInput } from './rpc';
+import { sanitizeOverrides } from './engine/settings.mjs';
+
+const SETTINGS_KEY = 'apex.code.index.settings.v1';
 
 // Operator settings may come from the host plugin options as { env: { APEX_V2_*: value } }
 // in addition to the server process environment. Only Apex worker settings are accepted.
@@ -26,17 +29,36 @@ export default Plugin.define({
     async setup(ctx) {
         const root = await realpath(ctx.location.directory);
         const env = { ...process.env, ...pluginEnv(ctx.options) };
+        // TUI-managed overrides are durable per host, not baked into the child
+        // environment, so clearing one returns to the static configuration.
+        const stored = await ctx.storage.get(SETTINGS_KEY).catch(() => undefined);
+        let overrides = sanitizeOverrides(stored);
         let emitStatus: ((status: Record<string, unknown>) => void) | undefined;
         const worker = new WorkerClient(root, {
             node: env.APEX_V2_NODE_BIN ?? 'node',
             onStatus: (status: Record<string, unknown>) => emitStatus?.(status),
             env,
+            settings: overrides,
         });
         try {
             const registration = await ctx.rpc.register(ApexRPC, {
                 status: async () => worker.status,
                 refresh: async (_input, context) => worker.call('refresh', {}, context.signal),
                 control: async (input, context) => worker.call('control', input, context.signal),
+                settings: async (input, context) => {
+                    const request = (input ?? {}) as { patch?: Record<string, string>; reset?: boolean };
+                    // Validate before persisting so an invalid patch cannot brick restarts.
+                    const patch = request.reset === true ? {} : sanitizeOverrides(request.patch);
+                    const next = request.reset === true ? {} : { ...overrides, ...patch };
+                    const result = await worker.call('settings', request.reset === true ? { reset: true } : { patch: next }, context.signal);
+                    overrides = next;
+                    worker.settings = next;
+                    if (Object.keys(next).length)
+                        await ctx.storage.set(SETTINGS_KEY, next);
+                    else
+                        await ctx.storage.remove(SETTINGS_KEY);
+                    return result;
+                },
                 search: async (input, context) => worker.call('search', input, context.signal),
                 outline: async (input, context) => worker.call('outline', input, context.signal),
                 refactor: async (input, context) => worker.call('refactor', input, context.signal),

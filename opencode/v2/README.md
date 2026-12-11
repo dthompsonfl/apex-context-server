@@ -37,11 +37,16 @@ The manifest is `.apex-v2-install.json` in the config directory (private, no ful
 | `/indexing` (`/apex-indexing`) | Native fullscreen status panel in a session; menu fallback outside a session |
 | `/apex-index-toggle` | Open index side panel |
 | `/apex-index-close` | Close this plugin's panel |
-| `/apex-controls` | Overview, diagnostics, refresh, pause, resume, confirmed rebuild |
+| `/apex-controls` | Overview, diagnostics, search, policy, outline, settings, refresh, pause, resume, confirmed rebuild |
+| `/apex-settings` | Edit index and inference settings (watcher cadence, compiler graph, exclusions, embeddings, reranker, budgets) |
+| `/apex-policy` | Default search modes, scope, limit, response budget and graph depth |
 | `/apex-refresh` | Request a full reconciliation |
 | `/apex-search` | Search laboratory with optional path scope, mode comparison and source detail |
+| `/apex-outline` | Symbol/import outline for a file, or a bounded workspace inventory |
 
-The right sidebar and footer poll location-scoped status; file and vector progress come from actual worker counters. Session-specific slot props prevent stale status from another tab being reused. Controls are disabled when the workspace cannot be resolved. Restart the host for environment/model configuration changes. A rebuild deletes only this workspace's derived V2 index and vectors, not source or V1 data. Rebuild is refused if a search is active.
+The right sidebar and footer poll location-scoped status; file and vector progress come from actual worker counters. Session-specific slot props prevent stale status from another tab being reused. Controls are disabled when the workspace cannot be resolved.
+
+Runtime settings changed from the TUI are validated against the same bounds as worker startup, applied live (exclusions purge removed files, inference profile changes invalidate incompatible vectors, watcher cadence restarts), and persisted through host storage so they survive restarts. `Reset all TUI overrides` returns to the host/plugin configuration; blanking one field falls back to the engine default. Search policy is stored in the TUI's durable local store. Restart the host for environment/model configuration changes made outside the TUI. A rebuild deletes only this workspace's derived V2 index and vectors, not source or V1 data. Rebuild is refused if a search is active.
 
 Agent tools: `apex_search`, `apex_symbol`, `apex_trace`, `apex_impact`, `apex_context`, `apex_map`, `apex_outline`, `apex_refactor`. The search interface accepts `query`, `mode`, `prefix` (repo-relative file or directory), `limit` (1–20), `maxChars` (1500–40000, default 24000) and `depth` (1–3, multi-hop graph expansion). Modes: `auto`, `symbol`, `literal`, `lexical`, `dense`, `hybrid`, `trace`, `impact`, `context`. Query intent is classified deterministically (quoted literals, stack traces, symbols, paths, impact/trace/context language, natural language) and the chosen mode and reason are returned in `notes`. Dense-only reports unavailable rather than substituting lexical. Graph relationships identify source/target lines, direction, hop and whether compiler or syntactic. `apex_outline` returns file or directory structure without full source, and `apex_refactor` returns a read-only rename plan with definitions, grouped references, importers, related tests and risk. Always verify source before editing. Normal read/grep/glob tools remain available.
 
@@ -63,7 +68,7 @@ node opencode/v2/cli.mjs refactor /absolute/path/to/project validateSession
 
 ## Operator configuration
 
-Set these variables on the **OpenCode server process**, not merely a remote TUI. For a managed server ensure its `PATH` resolves Node 22.13+ or set `APEX_V2_NODE_BIN` to the intended local Node executable. No hosted inference is configured. Only literal HTTP loopback addresses (`127.0.0.1`, `[::1]`) are accepted; redirects are rejected. Verify that the local service is not an unexpected external proxy.
+Set these variables on the **OpenCode server process**, not merely a remote TUI. For a managed server ensure its `PATH` resolves Node 22.13+ or set `APEX_V2_NODE_BIN` to the intended local Node executable. No hosted inference is configured. Only literal HTTP loopback addresses (`127.0.0.1`, `[::1]`) are accepted; redirects are rejected. Verify that the local service is not an unexpected external proxy. The TUI settings editor can override most of these at runtime; process environment remains the fallback.
 
 Settings can also travel through host plugin options, without changing the server process environment:
 
@@ -110,6 +115,8 @@ node opencode/v2/scale-benchmark.mjs 500
 node opencode/v2/doctor.mjs
 node opencode/v2/host-smoke.mjs
 ```
+
+`test/settings.test.mjs` covers runtime settings validation and a real worker applying, persisting and resetting overrides. `test/worker.test.mjs` drives the actual child worker lifecycle.
 
 For a frozen real corpus, supply a JSON array of `{ "query": "...", "relevant": ["src/path.ts"], "mode": "impact" }` judgments:
 

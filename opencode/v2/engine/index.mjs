@@ -9,6 +9,7 @@ import { sha, LIMITS, safeRead, discover, revision, cleanQuery, redact, validate
 import { parse, parserVersion, tokens, queryTerms, importBase } from './parser.mjs';
 import { embed, rerank, cosine } from './inference.mjs';
 import { compileRelationships, semanticVersion } from './semantic.mjs';
+import { publicSettings } from './settings.mjs';
 const SCHEMA = 2;
 const MODES = new Set(['auto', 'lexical', 'dense', 'hybrid', 'symbol', 'trace', 'impact', 'context', 'literal']);
 const weights = { literal: { literal: 1 }, symbol: { exact: 3 }, trace: { exact: 2, lexical: 1, graph: 3 }, impact: { exact: 2, lexical: 1, graph: 3 }, lexical: { exact: 2, lexical: 1 }, dense: { dense: 1 }, hybrid: { exact: 2, lexical: 1, dense: 1, graph: .7 }, context: { exact: 2, lexical: 1, dense: 1, graph: 1.3 } };
@@ -197,7 +198,7 @@ export class ApexIndex {
         this.watcher = null;
         this.closed = false;
         this.active = new Set();
-        this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null };
+        this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null, settings: publicSettings(config) };
         // Parse and policy changes invalidate file records; embedding profiles never mix.
         const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes }));
         const previous = db.prepare("SELECT value FROM meta WHERE key='parseProfile'").get()?.value;
@@ -218,6 +219,49 @@ export class ApexIndex {
     }
     catch { /* telemetry cannot break indexing */ } }
     status() { return structuredClone(this.s); }
+    async reconfigure(config) {
+        if (this.closed)
+            throw new Error('Index closed');
+        if (this.controlBusy)
+            throw new Error('Another index control operation is active');
+        this.controlBusy = true;
+        try {
+            const previous = this.config;
+            // Inference profile changes invalidate incompatible vectors; unchanged
+            // profiles are preserved so a poll-interval edit does not re-embed.
+            if (config.embed)
+                this.db.prepare('DELETE FROM embeddings WHERE profile<>?').run(config.embed.profile);
+            else
+                this.db.exec('DELETE FROM embeddings');
+            const sem = sha(JSON.stringify({ semanticVersion, enabled: config.semantic }));
+            if (this.db.prepare("SELECT value FROM meta WHERE key='semanticProfile'").get()?.value !== sem) {
+                transaction(this.db, () => { this.db.exec('DELETE FROM edges'); this.db.prepare("INSERT OR REPLACE INTO meta VALUES('semanticProfile',?)").run(sem); this.db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); });
+            }
+            this.config = config;
+            // Exclusions changed: drop records for files that are no longer eligible.
+            if (JSON.stringify(previous.excludes) !== JSON.stringify(config.excludes)) {
+                const membership = new Set(await discover(this.root, config.excludes));
+                transaction(this.db, () => {
+                    for (const row of this.db.prepare('SELECT path FROM files').all())
+                        if (!membership.has(row.path))
+                            this.removeFile(row.path);
+                });
+            }
+            // Restart watcher/polling under the new cadence.
+            clearInterval(this.timer);
+            this.timer = null;
+            this.watcher?.close();
+            this.watcher = null;
+            this.counts();
+            this.publish({ settings: publicSettings(config), embedding: config.embed ? (this.s.embedding === 'disabled' ? 'pending' : this.s.embedding) : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, reranker: config.rerank?.model ?? null, semantic: config.semantic ? this.s.semantic === 'disabled' ? 'pending' : this.s.semantic : 'disabled' });
+            this.start();
+            this.refresh({ full: true, queue: true }).catch(() => { });
+            return this.status();
+        }
+        finally {
+            this.controlBusy = false;
+        }
+    }
     counts() { const db = this.db; const f = db.prepare("SELECT count(*) n,coalesce(sum(errors),0) errors,coalesce(sum(parser='text-fallback'),0) fallback FROM files").get(); this.s.files = f.n; this.s.parseErrors = f.errors; this.s.fallbackFiles = f.fallback; this.s.chunks = db.prepare('SELECT count(*) n FROM chunks').get().n; this.s.symbols = db.prepare('SELECT count(*) n FROM symbols').get().n; this.s.edges = db.prepare('SELECT count(*) n FROM edges').get().n; this.s.dirtyFiles = db.prepare('SELECT count(*) n FROM dirty').get().n; this.s.vectors = this.config.embed ? db.prepare('SELECT count(*) n FROM chunks c JOIN embeddings e ON e.key=c.embed_key AND e.profile=?').get(this.config.embed.profile).n : 0; }
     start() {
         if (this.closed || this.timer || this.watcher)

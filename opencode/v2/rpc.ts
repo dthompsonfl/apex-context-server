@@ -24,12 +24,19 @@ export const refactorInput = {
         limit: { type: 'integer', minimum: 1, maximum: 20 },
     }, required: ['symbol'], additionalProperties: false,
 } as const;
+export const settingsInput = {
+    type: 'object', properties: {
+        patch: { type: 'object', additionalProperties: true },
+        reset: { type: 'boolean' },
+    }, additionalProperties: false,
+} as const;
 export const ApexRPC = Rpc.define({
     id: 'apex.code.index',
     methods: {
         status: { input: empty, output: { type: 'object', additionalProperties: true } },
         refresh: { input: empty, output: { type: 'object', additionalProperties: true } },
         control: { input: { type: 'object', properties: { action: { type: 'string', enum: ['pause', 'resume', 'rebuild', 'refresh'] } }, required: ['action'], additionalProperties: false }, output: { type: 'object', additionalProperties: true } },
+        settings: { input: settingsInput, output: { type: 'object', additionalProperties: true } },
         search: { input: searchInput, output: { type: 'object', additionalProperties: true } },
         outline: { input: outlineInput, output: { type: 'object', additionalProperties: true } },
         refactor: { input: refactorInput, output: { type: 'object', additionalProperties: true } },

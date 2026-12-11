@@ -2,6 +2,7 @@
 import { createInterface } from 'node:readline';
 import { ApexIndex } from './index.mjs';
 import { configFromEnv } from './inference.mjs';
+import { configFromOverrides, publicSettings } from './settings.mjs';
 import { redact } from './policy.mjs';
 const write = (obj) => { if (!process.stdout.destroyed)
     process.stdout.write(JSON.stringify(obj) + '\n'); };
@@ -67,6 +68,12 @@ try {
                         break;
                     case 'control':
                         result = await index.control(args?.action);
+                        break;
+                    case 'settings':
+                        if (!args || typeof args !== 'object' || Array.isArray(args))
+                            throw new Error('Settings patch required');
+                        result = await index.reconfigure(args.reset === true ? configFromEnv(process.env) : configFromOverrides(process.env, args.patch));
+                        result = { settings: publicSettings(index.config), status: result };
                         break;
                     case 'search':
                         result = await index.search(args ?? {}, controller.signal);

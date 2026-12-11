@@ -5,11 +5,12 @@ import { createInterface } from 'node:readline';
 import { redact } from './engine/policy.mjs';
 // Own a dedicated Node process. OpenCode's Bun runtime need not support node:sqlite.
 export class WorkerClient {
-    constructor(root, { onStatus = () => { }, env = process.env, node = 'node' } = {}) {
+    constructor(root, { onStatus = () => { }, env = process.env, node = 'node', settings = null } = {}) {
         this.root = root;
         this.onStatus = onStatus;
         this.node = node;
         this.env = env;
+        this.settings = settings;
         this.pending = new Map();
         this.dead = false;
         this.closing = false;
@@ -38,8 +39,14 @@ export class WorkerClient {
                 throw new Error('Oversized worker response');
             const msg = JSON.parse(line);
             if (msg.event === 'status' || msg.event === 'ready') {
-                if (msg.event === 'ready')
+                if (msg.event === 'ready') {
                     this.restarts = 0;
+                    // TUI overrides live outside the child environment so a reset
+                    // returns to the operator's static configuration. Re-apply them
+                    // after every (re)start.
+                    if (this.settings)
+                        this.call('settings', { patch: this.settings }).catch(() => { });
+                }
                 this.status = msg.status;
                 try {
                     this.onStatus(this.status);
@@ -117,7 +124,7 @@ export class WorkerClient {
             return; cleanup(); try {
             this.child.stdin.write(JSON.stringify({ id, method: 'cancel' }) + '\n');
         }
-        catch { } reject(new Error('Apex request cancelled or timed out')); }; const timer = setTimeout(cancel, method === 'search' ? 75000 : method === 'control' ? 30000 : 15000); const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }; this.pending.set(id, { resolve, reject, cleanup }); signal?.addEventListener('abort', cancel, { once: true }); try {
+        catch { } reject(new Error('Apex request cancelled or timed out')); }; const timer = setTimeout(cancel, method === 'search' ? 75000 : method === 'control' || method === 'settings' ? 30000 : 15000); const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }; this.pending.set(id, { resolve, reject, cleanup }); signal?.addEventListener('abort', cancel, { once: true }); try {
             this.child.stdin.write(request + '\n');
         }
         catch (e) {

@@ -9,9 +9,11 @@ export class WorkerClient {
         onStatus?: (status: WorkerStatus) => void;
         env?: NodeJS.ProcessEnv;
         node?: string;
+        settings?: Record<string, string> | null;
     });
     readonly root: string;
     status: WorkerStatus;
-    call(method: 'status' | 'refresh' | 'search' | 'map' | 'outline' | 'refactor' | 'control', args?: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    settings: Record<string, string> | null;
+    call(method: 'status' | 'refresh' | 'search' | 'map' | 'outline' | 'refactor' | 'control' | 'settings', args?: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
     close(): Promise<void>;
 }
