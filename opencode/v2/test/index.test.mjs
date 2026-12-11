@@ -178,6 +178,21 @@ test('local embedding cache, dense search, reranker and graceful fallback', asyn
     assert.equal(degraded.embedding, 'degraded');
     assert.equal(degraded.vectors, 0);
 });
+test('dense retrieval reports over-budget instead of ready when the corpus exceeds maxVectors', async (t) => {
+    const fake = await inference(t);
+    const f = await fixture(t, { ...fake.env, APEX_V2_MAX_VECTORS: '1' });
+    await f.put('alpha.ts', 'export function alpha() { return 1; }');
+    await f.put('beta.ts', 'export function beta() { return 2; }');
+    const i = await f.open();
+    const s = await i.refresh();
+    assert.equal(s.embedding, 'over-budget');
+    assert.equal(s.vectors, 0);
+    assert.equal(fake.calls, 0, 'no embedding request is made when the corpus is over budget');
+    const r = await i.search({ query: 'first', mode: 'dense' });
+    assert.deepEqual(r.results, []);
+    assert.ok(r.notes.includes('dense: unavailable or over budget'));
+    await i.close();
+});
 test('limits, validation, cancellation and vector profile safety', async (t) => {
     assert.throws(() => configFromEnv({ APEX_V2_EMBED_MODEL: 'x', APEX_V2_EMBED_REVISION: 'r', APEX_V2_EMBED_DIM: '2', APEX_V2_EMBED_URL: 'https://example.com' }), /loopback/);
     assert.throws(() => encodeVector([0, 0], 2));
@@ -246,6 +261,44 @@ test('outline returns file structure and a bounded workspace inventory', async (
     assert.ok(file.symbols.some(s => s.qualified === 'UserService.find'));
     const tree = await i.outline({ prefix: 'src', limit: 10 });
     assert.deepEqual(tree.files.map(x => x.path), ['src/other.ts', 'src/service.ts']);
+    // A directory passed as path is a scope, not an "unindexed file" error.
+    const asPath = await i.outline({ path: 'src', limit: 10 });
+    assert.deepEqual(asPath.files.map(x => x.path), ['src/other.ts', 'src/service.ts']);
+    assert.equal(asPath.prefix, 'src');
+    const trailing = await i.outline({ path: 'src/', limit: 1 });
+    assert.deepEqual(trailing.files.map(x => x.path), ['src/other.ts']);
+    assert.equal(trailing.truncated, true);
+    await assert.rejects(() => i.outline({ path: 'src/missing.ts' }), /not indexed or changed/);
+    await i.close();
+});
+test('lexical search is porter-stemmed so morphological forms match', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    await f.put('src/a.ts', 'export function creatingUsers() { return 1; }\n');
+    await f.put('src/b.ts', 'export const unrelated = 2;\n');
+    const i = await f.open();
+    await i.refresh();
+    for (const query of ['create', 'created', 'creates']) {
+        const r = await i.search({ query, mode: 'lexical' });
+        assert.ok(r.results.some(x => x.path === 'src/a.ts'), `${query} should match creatingUsers`);
+    }
+    await i.close();
+});
+test('FTS rows are rowid-keyed so file removal and lexical joins stay exact', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    await f.put('src/a.ts', 'export function alphaUnique() { return 1; }\n');
+    await f.put('src/b.ts', 'export function betaUnique() { return 2; }\n');
+    const i = await f.open();
+    await i.refresh();
+    const mismatch = i.db.prepare('SELECT count(*) n FROM lexical l LEFT JOIN chunks c ON c.rowid=l.rowid WHERE c.id IS NULL OR c.id<>l.id').get().n;
+    assert.equal(mismatch, 0, 'every FTS row must mirror its chunk rowid and id');
+    await unlink(path.join(f.root, 'src/a.ts'));
+    const s = await i.refresh();
+    assert.equal(s.deleted, 1);
+    assert.equal(i.db.prepare("SELECT count(*) n FROM lexical WHERE id IN (SELECT id FROM chunks WHERE path='src/a.ts')").get().n, 0);
+    assert.equal(i.db.prepare("SELECT count(*) n FROM lexical WHERE id IN (SELECT id FROM chunks WHERE path='src/b.ts')").get().n, 1);
+    const r = await i.search({ query: 'betaUnique', mode: 'lexical' });
+    assert.equal(r.results[0]?.path, 'src/b.ts');
+    assert.ok(!(await i.search({ query: 'alphaUnique', mode: 'lexical' })).results.some(x => x.path === 'src/a.ts'));
     await i.close();
 });
 test('refactor plan groups references, importers and related tests by risk', async (t) => {

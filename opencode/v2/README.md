@@ -150,9 +150,12 @@ Verify the server, not Apex: run `nvidia-smi`, then `curl -s http://127.0.0.1:11
 node --test opencode/v2/test/*.test.mjs
 node opencode/v2/benchmark.mjs
 node opencode/v2/scale-benchmark.mjs 500
+node opencode/v2/scale-benchmark.mjs 1500   # synthetic ceiling: ~7.5k lines, ~30 ms scoped queries
 node opencode/v2/doctor.mjs
 node opencode/v2/host-smoke.mjs
 ```
+
+For a 1M-line run, raise the budgets (`APEX_V2_MAX_FILES`, `APEX_V2_MAX_LINES`, `APEX_V2_MAX_CHUNKS` and the `APEX_V2_SEMANTIC_*` limits) to match the repository. Measured on this host (Node 24.21.0, 5,000 files / 1M lines): cold index ~77 s, warm full reconciliation ~1.5 s, incremental refresh after a one-file edit ~13 s (the compiler graph is rebuilt in full after any source change), scoped symbol/literal queries ~160-220 ms p50, lexical/hybrid ~1.4-1.5 s p50. These are synthetic-corpus numbers, not a real-repository quality claim.
 
 `test/settings.test.mjs` covers runtime settings validation and a real worker applying, persisting and resetting overrides. `test/discovery.test.mjs` covers endpoint model listing and embedding-dimension probing against real local HTTP servers. `test/worker.test.mjs` drives the actual child worker lifecycle.
 

@@ -15,10 +15,26 @@ The host plugin and TUI are fully wired: the TUI manages index status, search, o
 | Incremental indexing | Per-file transactional replacement, recursive watcher dirty journal, debounced incremental reconciliation, periodic full content-hash reconciliation, manual refresh, pause/resume/rebuild. New or removed files handled by Git membership. Compiler graph is rebuilt on source/config change. |
 | Structural extraction | TypeScript/JavaScript syntax, qualified declarations, source ranges, bounded syntax parsing; embedded Vue/Svelte/Astro scripts/frontmatter with source coordinates; explicitly labeled declaration heuristics for Prisma/Python/GraphQL/SQL/Rust/Go; plain-text fallback. |
 | Semantic graph | Bounded TypeScript compiler program over authorized, redacted, in-memory sources. Supports relative resolution, selected tsconfig paths/baseUrl/relative inheritance and workspace package exports/entry fallbacks. Call/reference edges include source and target lines. No external libraries, repository plugins, build execution or arbitrary compiler filesystem reads. |
-| Retrieval | Exact declaration/path, literal punctuation-sensitive search, code-aware FTS5 BM25, optional bounded cosine dense retrieval, weighted reciprocal rank fusion, graph expansion and optional local reranking. Scope filters precede candidate ranking. Source/path/hash checks before return; context character and result limits. |
+| Retrieval | Exact declaration/path, literal punctuation-sensitive search, code-aware FTS5 BM25 (porter-stemmed, so morphological forms match), optional bounded cosine dense retrieval, weighted reciprocal rank fusion, graph expansion and optional local reranking. Scope filters precede candidate ranking. Source/path/hash checks before return; context character and result limits. |
 | Native OpenCode | Six registered tools, location-scoped RPC, status sidebar/footer, native fullscreen and side panel, search laboratory with lexical/dense/hybrid comparison and source detail, confirmed rebuild and pause/resume controls. Source reviewed against the 2.5.0 SDK, host execution still gated. |
 | Setup | Dry-run project/user installer; JSONC insertion preserving comments and existing settings; ownership/recovery manifest; conflict refusal; exact uninstall when unchanged. Requires explicit global scope. |
 | Verification | Sixteen engine/worker/installer tests, synthetic retrieval and 500-file scale benchmarks, syntax checks; `verify-local.sh`, prerequisite doctor, real native agent smoke using isolated loopback model, separate CI workflow. |
+
+## Scale measurements (2026-12-11)
+
+Synthetic 1M-line corpus (5,000 files x 200 lines), Node 24.21.0, Linux x64, tmpfs, semantic graph enabled unless noted. These are measurements of retrieval mechanics, not evidence of agent productivity or real-repository quality.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Cold index, 1M lines | 588 s | 77 s |
+| Warm full reconciliation | 1.5 s | 1.5 s |
+| Incremental refresh after one-file edit (graph rebuilt) | ~13.2 s | ~12.9 s |
+| Scoped symbol query p50 | 165 ms | 162 ms |
+| Scoped literal query p50 | 215 ms | 215 ms |
+| Scoped lexical query p50 | 3.2 s | 1.4 s |
+| Scoped hybrid query p50 | 3.4 s | 1.5 s |
+
+The cold-index and lexical gains came from addressing FTS5 rows by rowid instead of the `UNINDEXED` id column (`removeFile` and the lexical join), which removed an FTS5 full-index scan per file and per query. Lexical ranking over very common terms is still bounded by FTS5 scoring every match; rowid-keyed deletes and joins are in place. The incremental refresh is dominated by the full compiler-graph rebuild, which keeps correctness after any source change; the DDL cascade (`chunks` -> `files` -> `edges`) still protects against edges that reference removed files.
 
 ## Evidence at delivery
 

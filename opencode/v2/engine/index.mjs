@@ -11,7 +11,7 @@ import { parse, parserVersion, tokens, queryTerms, importBase } from './parser.m
 import { embed, rerank, cosine } from './inference.mjs';
 import { compileRelationships, semanticVersion } from './semantic.mjs';
 import { publicSettings } from './settings.mjs';
-const SCHEMA = 2;
+const SCHEMA = 3;
 const MODES = new Set(['auto', 'lexical', 'dense', 'hybrid', 'symbol', 'trace', 'impact', 'context', 'literal']);
 const weights = { literal: { literal: 1 }, symbol: { exact: 3 }, trace: { exact: 2, lexical: 1, graph: 3 }, impact: { exact: 2, lexical: 1, graph: 3 }, lexical: { exact: 2, lexical: 1 }, dense: { dense: 1 }, hybrid: { exact: 2, lexical: 1, dense: 1, graph: .7 }, context: { exact: 2, lexical: 1, dense: 1, graph: 1.3 } };
 const PATH_QUERY = /^(?:\.{0,2}\/)?(?:[\w@.-]+\/)+[\w@.-]+$|^[\w@./-]+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|py|go|rs|java|kt|sql|prisma|graphql|vue|svelte|astro)$/i;
@@ -52,8 +52,13 @@ catch (e) {
 } }
 function init(db) {
     const v = db.prepare('PRAGMA user_version').get().user_version;
-    if (v !== 0 && v !== 1 && v !== SCHEMA)
+    if (v !== 0 && v !== 1 && v !== 2 && v !== SCHEMA)
         throw new Error('Unsupported Apex V2 database version');
+    // Derived FTS tables from older formats are dropped, not migrated: the FTS rowid
+    // now mirrors the owning chunk rowid, and the tokenizer may have changed. The
+    // parseProfile check in the constructor clears file records and forces a rebuild.
+    if (v !== 0 && v !== SCHEMA)
+        db.exec('DROP TABLE IF EXISTS lexical');
     db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;
   CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,hash TEXT NOT NULL,bytes INTEGER NOT NULL,lines INTEGER NOT NULL,parser TEXT NOT NULL,errors INTEGER NOT NULL);
@@ -69,7 +74,7 @@ function init(db) {
   CREATE INDEX IF NOT EXISTS edge_target ON edges(target,target_line);
   CREATE TABLE IF NOT EXISTS dirty(path TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS embeddings(profile TEXT NOT NULL,key TEXT NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(profile,key));
-  CREATE VIRTUAL TABLE IF NOT EXISTS lexical USING fts5(id UNINDEXED, paths, names, body, tokenize='unicode61');
+  CREATE VIRTUAL TABLE IF NOT EXISTS lexical USING fts5(id UNINDEXED, paths, names, body, tokenize='porter unicode61');
   PRAGMA user_version=${SCHEMA};`);
 }
 function summarizeError(e) { return redact(String(e?.message ?? e)).slice(0, 250); }
@@ -208,7 +213,7 @@ export class ApexIndex {
         this.active = new Set();
         this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, embeddingDevice: null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null, settings: publicSettings(config), cache: cache ?? undefined };
         // Parse and policy changes invalidate file records; embedding profiles never mix.
-        const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes }));
+        const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes, lexical: 'porter' }));
         const previous = db.prepare("SELECT value FROM meta WHERE key='parseProfile'").get()?.value;
         if (previous !== profile)
             transaction(db, () => { db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM embeddings;DELETE FROM dirty;DELETE FROM edges'); db.prepare("INSERT OR REPLACE INTO meta VALUES('parseProfile',?)").run(profile); db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); });
@@ -395,25 +400,26 @@ export class ApexIndex {
         this.refresh({ full: true, queue: true }).catch(() => { });
         return this.status();
     }
-    removeFile(rel) { this.db.prepare('DELETE FROM lexical WHERE id IN (SELECT id FROM chunks WHERE path=?)').run(rel); this.db.prepare('DELETE FROM files WHERE path=?').run(rel); }
+    removeFile(rel) { this.db.prepare('DELETE FROM lexical WHERE rowid IN (SELECT rowid FROM chunks WHERE path=?)').run(rel); this.db.prepare('DELETE FROM files WHERE path=?').run(rel); }
     writeFile(rel, source, parsed) {
+        transaction(this.db, () => this.writeFileRecords(rel, source, parsed));
+    }
+    writeFileRecords(rel, source, parsed) {
         const db = this.db;
-        transaction(db, () => {
-            this.removeFile(rel);
-            db.prepare('INSERT INTO files VALUES(?,?,?,?,?,?)').run(rel, source.hash, source.bytes, source.lines, parsed.parser, parsed.parseErrors);
-            const chunk = db.prepare('INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)'), fts = db.prepare('INSERT INTO lexical VALUES(?,?,?,?)'), symbol = db.prepare('INSERT INTO symbols VALUES(?,?,?,?,?,?)'), imp = db.prepare('INSERT OR IGNORE INTO imports VALUES(?,?,?)');
-            for (const c of parsed.chunks) {
-                const code = redact(c.code);
-                const id = sha(`${rel}\0${c.start}\0${c.end}\0${code}`);
-                const key = sha(sourceInput({ ...c, code, path: rel }));
-                chunk.run(id, rel, c.start, c.end, c.symbol, c.kind, code, Number(c.truncated), key);
-                fts.run(id, tokens(rel).join(' '), tokens(c.symbol).join(' '), tokens(code).join(' '));
-            }
-            for (const s of parsed.symbols)
-                symbol.run(rel, s.name, s.qualified, s.kind, s.start, s.end);
-            for (const spec of parsed.imports)
-                imp.run(rel, spec, importBase(rel, spec));
-        });
+        this.removeFile(rel);
+        db.prepare('INSERT INTO files VALUES(?,?,?,?,?,?)').run(rel, source.hash, source.bytes, source.lines, parsed.parser, parsed.parseErrors);
+        const chunk = db.prepare('INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)'), fts = db.prepare('INSERT INTO lexical(rowid,id,paths,names,body) VALUES(?,?,?,?,?)'), symbol = db.prepare('INSERT INTO symbols VALUES(?,?,?,?,?,?)'), imp = db.prepare('INSERT OR IGNORE INTO imports VALUES(?,?,?)');
+        for (const c of parsed.chunks) {
+            const code = redact(c.code);
+            const id = sha(`${rel}\0${c.start}\0${c.end}\0${code}`);
+            const key = sha(sourceInput({ ...c, code, path: rel }));
+            const row = chunk.run(id, rel, c.start, c.end, c.symbol, c.kind, code, Number(c.truncated), key);
+            fts.run(row.lastInsertRowid, id, tokens(rel).join(' '), tokens(c.symbol).join(' '), tokens(code).join(' '));
+        }
+        for (const s of parsed.symbols)
+            symbol.run(rel, s.name, s.qualified, s.kind, s.start, s.end);
+        for (const spec of parsed.imports)
+            imp.run(rel, spec, importBase(rel, spec));
     }
     async reconcile(signal, full = true) {
         const db = this.db;
@@ -453,6 +459,14 @@ export class ApexIndex {
         } return false; };
         const addBudget = (b, l) => { bytes += b; lines += l; if (bytes > this.config.limits.sourceBytes || lines > this.config.limits.lines)
             throw new Error('Source budget exceeded; index is partial, narrow exclusions'); };
+        // Group writes into one durable commit per batch instead of one fsync per file.
+        const BATCH = 64;
+        let batch = [];
+        const flush = () => { if (!batch.length)
+            return; const pending = batch;
+            batch = [];
+            transaction(db, () => { for (const p of pending)
+                this.writeFileRecords(p.rel, p.source, p.parsed); }); };
         for (const rel of files) {
             checkAbort(signal);
             let source;
@@ -471,6 +485,7 @@ export class ApexIndex {
             }
             catch (e) {
                 checkAbort(signal);
+                flush();
                 if (old.has(rel)) {
                     invalidateSemantic();
                     transaction(db, () => this.removeFile(rel));
@@ -489,9 +504,11 @@ export class ApexIndex {
                 const oldChunks = db.prepare('SELECT count(*) n FROM chunks WHERE path=?').get(rel).n;
                 if (chunkCount - oldChunks + parsed.chunks.length > this.config.limits.chunks)
                     throw new Error('Chunk budget exceeded; index is partial');
-                this.writeFile(rel, source, parsed);
+                batch.push({ rel, source, parsed });
                 chunkCount += parsed.chunks.length - oldChunks;
                 changed++;
+                if (batch.length >= BATCH)
+                    flush();
             }
             processed++;
             if (processed % 16 === 0 || processed === files.length) {
@@ -499,6 +516,7 @@ export class ApexIndex {
                 await yieldLoop();
             }
         }
+        flush();
         this.counts();
         this.publish({ processed, changed, deleted, skipped, phase: 'lexical-ready', revision: await revision(this.root, signal), updatedAt: new Date().toISOString(), ...(full ? { lastFullAt: new Date().toISOString() } : {}) });
         if (this.config.semantic && !db.prepare("SELECT value FROM meta WHERE key='semanticReady'").get()) {
@@ -536,7 +554,7 @@ export class ApexIndex {
             }
         }
         this.counts();
-        this.publish({ phase: skipped || this.s.parseErrors || this.s.dirtyFiles || ['dirty', 'degraded', 'partial', 'bounded', 'unavailable'].includes(this.s.semantic) ? 'partial' : 'ready', embedding: this.config.embed ? 'ready' : 'disabled', updatedAt: new Date().toISOString() });
+        this.publish({ phase: skipped || this.s.parseErrors || this.s.dirtyFiles || ['dirty', 'degraded', 'partial', 'bounded', 'unavailable'].includes(this.s.semantic) ? 'partial' : 'ready', embedding: this.config.embed ? (this.s.embedding === 'over-budget' ? 'over-budget' : 'ready') : 'disabled', updatedAt: new Date().toISOString() });
         return this.status();
     }
     async fillVectors(signal) {
@@ -544,8 +562,11 @@ export class ApexIndex {
         this.publish({ phase: 'embedding', embedding: 'building' });
         // Only live keys are retained. Reuse vectors for unchanged chunks inside this worktree.
         db.prepare('DELETE FROM embeddings WHERE profile=? AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.embed_key=embeddings.key)').run(cfg.profile);
-        if (this.s.chunks > cfg.maxVectors || this.s.chunks * cfg.dimension * 4 > maxVectorsBytes)
-            throw new Error('Dense corpus exceeds exact-vector budget; lexical remains available');
+        if (this.s.chunks > cfg.maxVectors || this.s.chunks * cfg.dimension * 4 > maxVectorsBytes) {
+            // Dense retrieval is unavailable at this corpus size; say so instead of pretending vectors are ready.
+            this.publish({ embedding: 'over-budget', phase: 'ready' });
+            return;
+        }
         const select = db.prepare('SELECT c.* FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.profile=? AND e.key=c.embed_key) GROUP BY c.embed_key LIMIT ?');
         const insert = db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?,?)');
         while (true) {
@@ -571,7 +592,10 @@ export class ApexIndex {
         return this.track(signal, async (s) => {
             const max = Math.max(1, Math.min(50, Number(limit) || 20));
             if (rel !== undefined && rel !== null && rel !== '') {
-                const target = validatePrefix(rel);
+                const target = validatePrefix(String(rel).replace(/\/+$/, ''));
+                // A directory is a scope, not a file: fall through to the bounded inventory.
+                if (!this.db.prepare('SELECT 1 FROM files WHERE path=? LIMIT 1').get(target) && this.db.prepare('SELECT 1 FROM files WHERE substr(path,1,length(?)+1)=?||\'/\' LIMIT 1').get(target, target))
+                    return this.outlineInventory(target, max);
                 const live = await this.validFile(target, s);
                 if (!live)
                     throw new Error('File is not indexed or changed; refresh first');
@@ -581,11 +605,13 @@ export class ApexIndex {
                 const chunks = this.db.prepare('SELECT count(*) n FROM chunks WHERE path=?').get(target).n;
                 return { path: target, file, chunks, symbols, imports, note: 'Outline only; source was hash-verified and is not returned.' };
             }
-            const scope = prefix ? validatePrefix(prefix) : null;
-            const rows = this.db.prepare(`SELECT path,parser,lines FROM files WHERE (? IS NULL OR path=? OR substr(path,1,length(?)+1)=?||'/') ORDER BY path LIMIT ?`).all(scope, scope, scope, scope, max + 1);
-            const truncated = rows.length > max;
-            return { prefix: scope, files: rows.slice(0, max).map(r => ({ ...r, symbols: this.db.prepare('SELECT name,kind,start FROM symbols WHERE path=? ORDER BY start LIMIT 40').all(r.path) })), truncated, note: 'Bounded workspace outline; narrow with prefix for very large repositories.' };
+            return this.outlineInventory(prefix ? validatePrefix(prefix) : null, max);
         });
+    }
+    outlineInventory(scope, max) {
+        const rows = this.db.prepare(`SELECT path,parser,lines FROM files WHERE (? IS NULL OR path=? OR substr(path,1,length(?)+1)=?||'/') ORDER BY path LIMIT ?`).all(scope, scope, scope, scope, max + 1);
+        const truncated = rows.length > max;
+        return { prefix: scope, files: rows.slice(0, max).map(r => ({ ...r, symbols: this.db.prepare('SELECT name,kind,start FROM symbols WHERE path=? ORDER BY start LIMIT 40').all(r.path) })), truncated, note: 'Bounded workspace outline; narrow with prefix for very large repositories.' };
     }
     async refactor({ symbol, prefix = null, limit = 20 } = {}, signal) {
         return this.track(signal, async (s) => {
@@ -667,7 +693,7 @@ export class ApexIndex {
         return [...new Set([...found, ...byPath])];
     }
     lexical(query, limit, prefix = null) { const expr = matchExpr(query); if (!expr)
-        return []; return this.db.prepare(`SELECT lexical.id FROM lexical JOIN chunks c ON c.id=lexical.id WHERE lexical MATCH ? AND (? IS NULL OR c.path=? OR substr(c.path,1,length(?)+1)=?||'/') ORDER BY bm25(lexical,0,3,5,1),lexical.id LIMIT ?`).all(expr, prefix, prefix, prefix, prefix, limit).map(r => r.id); }
+        return []; return this.db.prepare(`SELECT lexical.id FROM lexical JOIN chunks c ON c.rowid=lexical.rowid WHERE lexical MATCH ? AND (? IS NULL OR c.path=? OR substr(c.path,1,length(?)+1)=?||'/') ORDER BY bm25(lexical,0,3,5,1),lexical.id LIMIT ?`).all(expr, prefix, prefix, prefix, prefix, limit).map(r => r.id); }
     literal(query, limit, prefix = null) { const q = query.replace(/^(["'])(.*)\1$/, '$2'); if (!q)
         return []; return this.db.prepare(`SELECT id FROM chunks WHERE instr(code,?)>0 AND (? IS NULL OR path=? OR substr(path,1,length(?)+1)=?||'/') ORDER BY path,start,id LIMIT ?`).all(q, prefix, prefix, prefix, prefix, limit).map(r => r.id); }
     async dense(query, limit, signal, prefix = null) {
