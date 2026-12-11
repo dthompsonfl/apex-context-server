@@ -1,7 +1,7 @@
 import { Plugin } from '@opencode/plugin';
 import { realpath } from 'node:fs/promises';
 import { WorkerClient } from './client.mjs';
-import { ApexRPC, empty, searchInput } from './rpc';
+import { ApexRPC, empty, searchInput, outlineInput, refactorInput } from './rpc';
 
 // Operator settings may come from the host plugin options as { env: { APEX_V2_*: value } }
 // in addition to the server process environment. Only Apex worker settings are accepted.
@@ -38,6 +38,8 @@ export default Plugin.define({
                 refresh: async (_input, context) => worker.call('refresh', {}, context.signal),
                 control: async (input, context) => worker.call('control', input, context.signal),
                 search: async (input, context) => worker.call('search', input, context.signal),
+                outline: async (input, context) => worker.call('outline', input, context.signal),
+                refactor: async (input, context) => worker.call('refactor', input, context.signal),
             });
             let lastEvent = 0;
             emitStatus = (status) => {
@@ -85,6 +87,7 @@ export default Plugin.define({
                                 limit?: number;
                                 prefix?: string;
                                 maxChars?: number;
+                                depth?: number;
                             };
                             const result = await worker.call('search', { ...args, mode: modes[name] ?? args.mode ?? 'auto' }, context.signal);
                             return { content: JSON.stringify(result) };
@@ -94,6 +97,14 @@ export default Plugin.define({
                 editor.add({ name: 'apex_map', description: 'Inspect bounded repository inventory and index coverage.', input: empty, options: { codemode: false }, execute: async (_input, context) => {
                         await assertScope(context);
                         return { content: JSON.stringify(await worker.call('map', {}, context.signal)) };
+                    } });
+                editor.add({ name: 'apex_outline', description: 'Outline a file or directory (symbols, imports, structure) without reading full source; ideal for very large codebases.', input: outlineInput, options: { codemode: false }, execute: async (input, context) => {
+                        await assertScope(context);
+                        return { content: JSON.stringify(await worker.call('outline', input, context.signal)) };
+                    } });
+                editor.add({ name: 'apex_refactor', description: 'Plan a symbol refactor: definitions, grouped references, importers, related tests and risk. Read-only; verify every site before editing.', input: refactorInput, options: { codemode: false }, execute: async (input, context) => {
+                        await assertScope(context);
+                        return { content: JSON.stringify(await worker.call('refactor', input, context.signal)) };
                     } });
             });
             // Registration ownership belongs to the host. Explicitly shut down the worker on unload.

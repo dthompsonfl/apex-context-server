@@ -12,6 +12,6 @@ export class WorkerClient {
     });
     readonly root: string;
     status: WorkerStatus;
-    call(method: 'status' | 'refresh' | 'search' | 'map' | 'control', args?: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    call(method: 'status' | 'refresh' | 'search' | 'map' | 'outline' | 'refactor' | 'control', args?: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
     close(): Promise<void>;
 }

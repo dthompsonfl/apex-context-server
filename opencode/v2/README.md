@@ -43,7 +43,7 @@ The manifest is `.apex-v2-install.json` in the config directory (private, no ful
 
 The right sidebar and footer poll location-scoped status; file and vector progress come from actual worker counters. Session-specific slot props prevent stale status from another tab being reused. Controls are disabled when the workspace cannot be resolved. Restart the host for environment/model configuration changes. A rebuild deletes only this workspace's derived V2 index and vectors, not source or V1 data. Rebuild is refused if a search is active.
 
-Agent tools: `apex_search`, `apex_symbol`, `apex_trace`, `apex_impact`, `apex_context`, `apex_map`. The search interface accepts `query`, `mode`, `prefix` (repo-relative file or directory), `limit` (1–20), `maxChars` (1500–40000, default 24000). Modes: `auto`, `symbol`, `literal`, `lexical`, `dense`, `hybrid`, `trace`, `impact`, `context`. Quoted exact strings route to literal search, known symbols/paths route to exact retrieval, other requests use hybrid or impact routing. Dense-only reports unavailable rather than substituting lexical. Graph relationships identify source/target lines and whether compiler or syntactic. Always verify source before editing. Normal read/grep/glob tools remain available.
+Agent tools: `apex_search`, `apex_symbol`, `apex_trace`, `apex_impact`, `apex_context`, `apex_map`, `apex_outline`, `apex_refactor`. The search interface accepts `query`, `mode`, `prefix` (repo-relative file or directory), `limit` (1–20), `maxChars` (1500–40000, default 24000) and `depth` (1–3, multi-hop graph expansion). Modes: `auto`, `symbol`, `literal`, `lexical`, `dense`, `hybrid`, `trace`, `impact`, `context`. Query intent is classified deterministically (quoted literals, stack traces, symbols, paths, impact/trace/context language, natural language) and the chosen mode and reason are returned in `notes`. Dense-only reports unavailable rather than substituting lexical. Graph relationships identify source/target lines, direction, hop and whether compiler or syntactic. `apex_outline` returns file or directory structure without full source, and `apex_refactor` returns a read-only rename plan with definitions, grouped references, importers, related tests and risk. Always verify source before editing. Normal read/grep/glob tools remain available.
 
 ## Standalone engine
 
@@ -55,6 +55,8 @@ node opencode/v2/cli.mjs search /absolute/path/to/project 'validateSession()' sy
 node opencode/v2/cli.mjs search /absolute/path/to/project 'E_CONN(403)' literal
 node opencode/v2/cli.mjs search /absolute/path/to/project 'validateSession' impact
 node opencode/v2/cli.mjs map /absolute/path/to/project
+node opencode/v2/cli.mjs outline /absolute/path/to/project src/indexer.ts
+node opencode/v2/cli.mjs refactor /absolute/path/to/project validateSession
 ```
 
 `status` opens the stored database without refreshing; startup status is not a claim of freshness. All other standalone commands reconcile first. Git-tracked files and nonignored untracked files are eligible unless excluded. Subdirectory launch does not expand the authorized root to a parent repository. Symlinks, hardlinks, sensitive names, binary files, oversized files and out-of-scope paths are rejected.
@@ -88,6 +90,14 @@ Only `APEX_V2_*` keys are forwarded to the worker; process environment values re
 | `APEX_V2_MAX_VECTORS` | 10000, range 1–50000, with 64 MiB bound |
 | `APEX_V2_RERANK_URL` | Unset; exact local endpoint receiving `{model,query,documents,top_n}` |
 | `APEX_V2_RERANK_MODEL` | Required when reranking enabled |
+| `APEX_V2_MAX_FILES` | 30000, range 100–200000; workspace file budget |
+| `APEX_V2_MAX_SOURCE_BYTES` | 64 MiB, range 1 MiB–512 MiB; source budget |
+| `APEX_V2_MAX_LINES` | 250000, range 10000–5000000; line budget |
+| `APEX_V2_MAX_CHUNKS` | 100000, range 1000–1000000; chunk budget |
+| `APEX_V2_SEMANTIC_FILES` | 1800, range 100–20000; compiler corpus file budget |
+| `APEX_V2_SEMANTIC_BYTES` | 12 MiB, range 1 MiB–128 MiB; compiler corpus byte budget |
+| `APEX_V2_SEMANTIC_EDGES` | 60000, range 1000–500000; compiler edge budget |
+| `APEX_V2_SEMANTIC_VISITS` | 900000, range 10000–10000000; compiler node-visit budget |
 
 Inspect actual local model metadata before configuring. Do not guess dimensions or prefixes. Profile identity includes model, pinned revision, API, URL, dimensions and instructions; profile changes invalidate incompatible vectors. Local inference errors do not disable exact or lexical search. Reconcile after changing model configuration.
 

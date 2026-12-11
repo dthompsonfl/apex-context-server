@@ -23,7 +23,7 @@ export function classify(query, requested = 'auto') {
         return { mode: 'literal', reason: 'quoted literal' };
     if (STACK_QUERY.test(q))
         return { mode: 'context', reason: 'stack trace or error location' };
-    if (/\b(impact|break(?:ing)?|affected|dependents?|callers?|references?|used by|who calls)\b/i.test(q))
+    if (/\b(impact|break(?:ing)?|affected|dependents?|callers?|calls?|references?|used by|who calls)\b/i.test(q))
         return { mode: 'impact', reason: 'impact or caller intent' };
     if (/\b(trace|call graph|call chain|imports?|importers?|flow|reaches?|depends on)\b/i.test(q))
         return { mode: 'trace', reason: 'trace or flow intent' };
@@ -464,6 +464,88 @@ export class ApexIndex {
         if (live)
             out.push({ ...row, hash: live.hash });
     } return { status: this.status(), files: out, note: 'Bounded, source-verified repository sample, not a complete inventory.' }; }); }
+    async outline({ path: rel, prefix = null, limit = 20 } = {}, signal) {
+        return this.track(signal, async (s) => {
+            const max = Math.max(1, Math.min(50, Number(limit) || 20));
+            if (rel !== undefined && rel !== null && rel !== '') {
+                const target = validatePrefix(rel);
+                const live = await this.validFile(target, s);
+                if (!live)
+                    throw new Error('File is not indexed or changed; refresh first');
+                const file = this.db.prepare('SELECT path,parser,lines,hash FROM files WHERE path=?').get(target);
+                const symbols = this.db.prepare('SELECT name,qualified,kind,start,end FROM symbols WHERE path=? ORDER BY start,end LIMIT ?').all(target, max * 20);
+                const imports = this.db.prepare('SELECT spec,base FROM imports WHERE path=? ORDER BY spec LIMIT 200').all(target);
+                const chunks = this.db.prepare('SELECT count(*) n FROM chunks WHERE path=?').get(target).n;
+                return { path: target, file, chunks, symbols, imports, note: 'Outline only; source was hash-verified and is not returned.' };
+            }
+            const scope = prefix ? validatePrefix(prefix) : null;
+            const rows = this.db.prepare(`SELECT path,parser,lines FROM files WHERE (? IS NULL OR path=? OR substr(path,1,length(?)+1)=?||'/') ORDER BY path LIMIT ?`).all(scope, scope, scope, scope, max + 1);
+            const truncated = rows.length > max;
+            return { prefix: scope, files: rows.slice(0, max).map(r => ({ ...r, symbols: this.db.prepare('SELECT name,kind,start FROM symbols WHERE path=? ORDER BY start LIMIT 40').all(r.path) })), truncated, note: 'Bounded workspace outline; narrow with prefix for very large repositories.' };
+        });
+    }
+    async refactor({ symbol, prefix = null, limit = 20 } = {}, signal) {
+        return this.track(signal, async (s) => {
+            const name = cleanQuery(symbol).replace(/\(\)$/, '');
+            const scope = prefix ? validatePrefix(prefix) : null;
+            const inside = p => !scope || p === scope || p.startsWith(scope + '/');
+            const maxFiles = Math.max(1, Math.min(100, (Number(limit) || 20) * 5));
+            const validity = new Map();
+            const isValid = async p => { if (!validity.has(p)) validity.set(p, Boolean(await this.validFile(p, s))); return validity.get(p); };
+            const definitions = [];
+            for (const row of this.db.prepare('SELECT path,name,qualified,kind,start,end FROM symbols WHERE name=? COLLATE NOCASE OR qualified=? COLLATE NOCASE ORDER BY path,start LIMIT 200').all(name, name)) {
+                if (!inside(row.path) || !await isValid(row.path))
+                    continue;
+                definitions.push(row);
+                if (definitions.length >= maxFiles)
+                    break;
+            }
+            const byFile = new Map();
+            for (const edge of this.db.prepare('SELECT source AS path,source_line AS line,target AS targetPath,target_line AS targetLine,kind FROM edges WHERE symbol=? COLLATE NOCASE ORDER BY source,source_line LIMIT 2000').all(name)) {
+                if (!inside(edge.path) || !await isValid(edge.path))
+                    continue;
+                const entry = byFile.get(edge.path) ?? { path: edge.path, count: 0, lines: [], kinds: new Set() };
+                entry.count++;
+                if (entry.lines.length < 40)
+                    entry.lines.push(edge.line);
+                entry.kinds.add(edge.kind);
+                byFile.set(edge.path, entry);
+            }
+            const references = [...byFile.values()].slice(0, maxFiles).map(e => ({ path: e.path, count: e.count, lines: [...new Set(e.lines)].sort((a, b) => a - b), kinds: [...e.kinds].sort() }));
+            const importers = new Map();
+            for (const file of new Set(definitions.map(d => d.path)))
+                for (const [target, reason] of this.neighbors(file, true, false))
+                    if (inside(target) && await isValid(target))
+                        importers.set(target, reason);
+            const isTest = p => /(?:^|\/)(?:test|tests|__tests__|spec)\//i.test(p) || /\.(?:test|spec)\.[^/]+$/i.test(p);
+            const related = new Set([...references.map(r => r.path), ...importers.keys(), ...definitions.map(d => d.path)]);
+            const tests = new Set();
+            for (const file of [...related].slice(0, 200)) {
+                if (isTest(file))
+                    tests.add(file);
+                for (const [target] of this.neighbors(file, true, false))
+                    if (isTest(target) && inside(target) && tests.size < 50)
+                        tests.add(target);
+            }
+            const testFiles = [...tests].sort();
+            const refCount = references.reduce((n, r) => n + r.count, 0);
+            const risk = definitions.length === 0
+                ? { level: 'unknown', reason: 'No indexed definition found' }
+                : refCount > 100 || references.length > 20
+                    ? { level: 'high', reason: 'Many reference sites; refactor in small verified steps' }
+                    : refCount > 20 || references.length > 5
+                        ? { level: 'medium', reason: 'Several reference sites; verify each file' }
+                        : { level: 'low', reason: 'Few reference sites' };
+            const steps = [
+                `Confirm rename scope: ${definitions.length} definition(s) and ${refCount} reference(s) across ${references.length} file(s).`,
+                ...(importers.size ? [`Update ${importers.size} importing module(s) if the exported name changes.`] : []),
+                ...(testFiles.length ? [`Run related tests: ${testFiles.slice(0, 8).join(', ')}${testFiles.length > 8 ? '…' : ''}.`] : ['No related test file was detected; locate coverage before renaming.']),
+                'Apply edits file by file and keep the old symbol until every reference compiles.',
+                'Re-run apex_impact and the test suite after the rename.',
+            ];
+            return { symbol: name, prefix: scope, definitions: definitions.slice(0, maxFiles), references, importers: [...importers].map(([path, reason]) => ({ path, reason })), tests: testFiles, risk, steps, truncated: byFile.size > maxFiles, note: 'Read-only refactor plan from compiler edges and imports; verify each site before editing.' };
+        });
+    }
     async validFile(rel, signal) { const stored = this.db.prepare('SELECT hash FROM files WHERE path=?').get(rel); if (!stored)
         return null; try {
         const live = await safeRead(this.root, rel, this.config.excludes, signal);
@@ -539,23 +621,21 @@ export class ApexIndex {
         const reverse = db.prepare("SELECT source AS path,source_line AS line,kind,symbol,target_line AS origin FROM edges WHERE target=? AND target_line BETWEEN ? AND ? ORDER BY CASE kind WHEN 'compiler call' THEN 0 ELSE 1 END,source,source_line LIMIT 80");
         const out = new Map(), inside = p => !prefix || p === prefix || p.startsWith(prefix + '/');
         const maxDepth = Math.max(1, Math.min(3, Number(depth) || 1)), cap = maxDepth > 1 ? 160 : 80, generation = this.generation;
-        const seen = new Set(), initial = seedIds.slice(0, 12);
-        let frontier = [];
-        for (const id of initial) {
-            seen.add(id);
-            frontier.push(id);
-        }
+        const expanded = new Set();
+        let frontier = seedIds.slice(0, 12);
         for (let hop = 1; hop <= maxDepth && frontier.length && out.size < cap; hop++) {
             const next = [];
             for (const id of frontier) {
+                if (expanded.has(id))
+                    continue;
+                expanded.add(id);
                 const seed = chunk.get(id);
                 if (!seed)
                     continue;
                 const viaHash = db.prepare('SELECT hash FROM files WHERE path=?').get(seed.path)?.hash;
                 const record = (c, info) => {
-                    if (!c || seen.has(c.id) || out.size >= cap)
+                    if (!c || out.has(c.id) || out.size >= cap)
                         return;
-                    seen.add(c.id);
                     out.set(c.id, { ...info, hop });
                     next.push(c.id);
                 };
@@ -585,6 +665,43 @@ export class ApexIndex {
         }
         return out;
     }
+    localRank(results, query, mode, exact) {
+        const terms = queryTerms(query), q = query.replace(/\(\)$/, '').toLowerCase();
+        const scored = results.map((r, position) => {
+            let bonus = 0;
+            const symbol = (r.symbol || '').toLowerCase(), base = (r.path.split('/').pop() ?? '').toLowerCase(), hay = `${r.symbol} ${r.path} ${r.code.slice(0, 2000)}`.toLowerCase();
+            if (symbol === q || symbol.endsWith('.' + q))
+                bonus += 6;
+            if (base === q || base.startsWith(q + '.'))
+                bonus += 3;
+            if (r.path.toLowerCase().includes(q))
+                bonus += 2;
+            const covered = terms.filter(t => hay.includes(t)).length;
+            if (terms.length)
+                bonus += (covered / terms.length) * 1.5;
+            if (r.relationship)
+                bonus += 0.8;
+            if (r.channels.includes('dense'))
+                bonus += 0.3;
+            return { r, position, score: r.score + bonus };
+        });
+        const protectExact = exact && !['lexical', 'dense'].includes(mode);
+        scored.sort((a, b) => (protectExact ? Number(b.r.channels.includes('exact')) - Number(a.r.channels.includes('exact')) : 0) || b.score - a.score || a.position - b.position);
+        return this.diversify(scored.map(x => x.r));
+    }
+    diversify(results) {
+        const kept = [], deferred = [], perFile = new Map();
+        for (const r of results) {
+            const n = perFile.get(r.path) ?? 0;
+            if (n < 3) {
+                kept.push(r);
+                perFile.set(r.path, n + 1);
+            }
+            else
+                deferred.push(r);
+        }
+        return { results: [...kept, ...deferred], diversified: deferred.length };
+    }
     track(signal, fn) { if (this.closed)
         return Promise.reject(new Error('Index closed')); if (this.active.size >= 4)
         return Promise.reject(new Error('Search concurrency limit reached')); const joined = AbortSignal.any([this.controller.signal, ...(signal ? [signal] : [])]); const p = Promise.resolve().then(() => fn(joined)); this.active.add(p); p.finally(() => this.active.delete(p)).catch(() => { }); return p; }
@@ -595,12 +712,14 @@ export class ApexIndex {
         const requested = input.mode ?? 'auto';
         if (!MODES.has(requested))
             throw new Error('Invalid retrieval mode');
-        const mode = route(query, requested), limit = Math.min(20, Math.max(1, Math.floor(Number(input.limit) || 8)));
+        const classified = classify(query, requested), mode = classified.mode, limit = Math.min(20, Math.max(1, Math.floor(Number(input.limit) || 8)));
+        const depth = Math.max(1, Math.min(3, Math.floor(Number(input.depth) || 1)));
         const prefix = input.prefix ? validatePrefix(input.prefix) : null;
         const maxChars = input.maxChars === undefined ? 24000 : Number(input.maxChars);
         if (!Number.isInteger(maxChars) || maxChars < 1500 || maxChars > 40000)
             throw new Error('maxChars must be an integer from 1500 to 40000');
         const scope = weights[mode] ?? weights.hybrid, db = this.db, notes = [], lists = {};
+        notes.push(`classified: ${mode} (${classified.reason})`);
         const membership = new Set(await discover(this.root, this.config.excludes, signal));
         if (scope.exact)
             lists.exact = this.exact(query, 80, prefix);
@@ -636,9 +755,11 @@ export class ApexIndex {
                     verifiedSeeds.push(id);
             }
         }
-        const graph = scope.graph ? this.graph(verifiedSeeds, mode, prefix) : new Map();
+        const graph = scope.graph ? this.graph(verifiedSeeds, mode, prefix, depth) : new Map();
         if (scope.graph)
             lists.graph = [...graph.keys()];
+        if (depth > 1)
+            notes.push(`Graph expansion depth ${depth}.`);
         const fused = new Map();
         for (const [channel, ids] of Object.entries(lists)) {
             ids.forEach((id, i) => { const row = fused.get(id) ?? { id, score: 0, channels: [] }; row.score += (scope[channel] ?? 0) / (60 + i + 1); row.channels.push(channel); fused.set(id, row); });
@@ -665,12 +786,20 @@ export class ApexIndex {
             if (results.length >= Math.min(24, limit * 3))
                 break;
         }
+        if (!['lexical', 'dense', 'literal'].includes(mode)) {
+            const ranked = this.localRank(results, query, mode, Boolean(lists.exact?.length));
+            results.splice(0, results.length, ...ranked.results);
+            if (ranked.diversified)
+                notes.push(`diversity cap deferred ${ranked.diversified} same-file result(s)`);
+        }
         // Never allow a neural model to override exact-symbol retrieval. Explicit lexical/dense modes are ablations.
         if (this.config.rerank && ['hybrid', 'context'].includes(mode) && !lists.exact?.length && results.length > 1) {
             try {
                 const order = await rerank(this.config.rerank, query, results.map(r => `${r.path}\n${r.symbol}\n${r.code}`), signal);
                 const sorted = order.map(i => results[i]);
                 results.splice(0, results.length, ...sorted);
+                const diverse = this.diversify(results);
+                results.splice(0, results.length, ...diverse.results);
                 notes.push('local reranker applied');
             }
             catch (e) {

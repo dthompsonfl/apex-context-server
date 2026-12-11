@@ -74,6 +74,12 @@ try {
                     case 'map':
                         result = await index.map(args ?? {}, controller.signal);
                         break;
+                    case 'outline':
+                        result = await index.outline(args ?? {}, controller.signal);
+                        break;
+                    case 'refactor':
+                        result = await index.refactor(args ?? {}, controller.signal);
+                        break;
                     default: throw new Error('Unknown Apex method');
                 }
                 write({ id, result });

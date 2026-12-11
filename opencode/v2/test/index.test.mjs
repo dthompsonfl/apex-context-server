@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { ApexIndex } from '../engine/index.mjs';
+import { ApexIndex, classify } from '../engine/index.mjs';
 import { configFromEnv, encodeVector, cosine } from '../engine/inference.mjs';
 import { safeRead, allowed } from '../engine/policy.mjs';
 import { parse, parserVersion, tokens } from '../engine/parser.mjs';
@@ -192,4 +192,84 @@ test('limits, validation, cancellation and vector profile safety', async (t) => 
     const ctrl = new AbortController();
     ctrl.abort();
     await assert.rejects(i.search({ query: 'a' }, ctrl.signal));
+});
+test('query classification routes intents deterministically', () => {
+    assert.equal(classify('validateSession', 'auto').mode, 'symbol');
+    assert.equal(classify('src/auth/session.ts', 'auto').mode, 'symbol');
+    assert.equal(classify('"E_CONN(403)"', 'auto').mode, 'literal');
+    assert.equal(classify('who calls validateSession', 'auto').mode, 'impact');
+    assert.equal(classify('trace imports for worker', 'auto').mode, 'trace');
+    assert.equal(classify('how does the watcher work', 'auto').mode, 'context');
+    assert.equal(classify('TypeError: bad\n    at foo (/a/b.ts:12:3)', 'auto').mode, 'context');
+    assert.equal(classify('ordinary words about caching', 'auto').mode, 'hybrid');
+    assert.deepEqual(classify('anything', 'lexical'), { mode: 'lexical', reason: 'explicit mode' });
+});
+test('local ranking protects exact symbols and diversifies same-file results', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    await f.put('a.ts', 'export function needleSymbol() { return 1; }');
+    const i = await f.open();
+    const ranked = i.localRank([
+        { path: 'noise.ts', symbol: 'noise', code: 'needle', score: 2, channels: ['lexical'], relationship: null },
+        { path: 'target.ts', symbol: 'needleSymbol', code: '', score: 0.5, channels: ['exact'], relationship: null },
+    ], 'needleSymbol', 'hybrid', true);
+    assert.equal(ranked.results[0].path, 'target.ts');
+    const diverse = i.diversify([{ path: 'a' }, { path: 'a' }, { path: 'a' }, { path: 'a' }, { path: 'b' }]);
+    assert.deepEqual(diverse.results.map(r => r.path), ['a', 'a', 'a', 'b', 'a']);
+    assert.equal(diverse.diversified, 1);
+    await i.close();
+});
+test('recursive graph expansion reaches second-hop dependents', async (t) => {
+    const f = await fixture(t);
+    await f.put('a.ts', 'export function alpha() { return 1; }\n');
+    await f.put('b.ts', "import { alpha } from './a';\nexport function beta() { return alpha(); }\n");
+    await f.put('c.ts', "import { beta } from './b';\nexport function gamma() { return beta(); }\n");
+    const i = await f.open();
+    const status = await i.refresh();
+    assert.equal(status.semantic, 'ready', status.semanticReason ?? '');
+    const seed = i.db.prepare("SELECT id FROM chunks WHERE path='a.ts' LIMIT 1").get().id;
+    const pathOf = i.db.prepare('SELECT path FROM chunks WHERE id=?');
+    const oneHop = [...i.graph([seed], 'context', null, 1)];
+    const twoHop = [...i.graph([seed], 'context', null, 2)];
+    assert.ok(oneHop.some(([id]) => pathOf.get(id).path === 'b.ts'));
+    assert.ok(!oneHop.some(([, x]) => x.hop === 2));
+    assert.ok(twoHop.some(([id, x]) => pathOf.get(id).path === 'c.ts' && x.hop === 2), JSON.stringify(twoHop.map(([id, x]) => [pathOf.get(id).path, x.hop])));
+    await i.close();
+});
+test('outline returns file structure and a bounded workspace inventory', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    await f.put('src/service.ts', 'export function createUser() { return 1; }\nexport class UserService { find() {} }\n');
+    await f.put('src/other.ts', 'export const other = 2;\n');
+    const i = await f.open();
+    await i.refresh();
+    const file = await i.outline({ path: 'src/service.ts' });
+    assert.equal(file.path, 'src/service.ts');
+    assert.ok(file.symbols.some(s => s.qualified === 'UserService.find'));
+    const tree = await i.outline({ prefix: 'src', limit: 10 });
+    assert.deepEqual(tree.files.map(x => x.path), ['src/other.ts', 'src/service.ts']);
+    await i.close();
+});
+test('refactor plan groups references, importers and related tests by risk', async (t) => {
+    const f = await fixture(t);
+    await f.put('src/lib.ts', 'export function renameMe() { return 1; }\n');
+    await f.put('src/use.ts', "import { renameMe } from './lib';\nexport function caller() { return renameMe(); }\n");
+    await f.put('src/use.test.ts', "import { caller } from './use';\ncaller();\n");
+    const i = await f.open();
+    const status = await i.refresh();
+    assert.equal(status.semantic, 'ready', status.semanticReason ?? '');
+    const plan = await i.refactor({ symbol: 'renameMe' });
+    assert.equal(plan.symbol, 'renameMe');
+    assert.ok(plan.definitions.some(d => d.path === 'src/lib.ts'));
+    assert.ok(plan.references.some(r => r.path === 'src/use.ts' && r.lines.length > 0));
+    assert.ok(plan.tests.includes('src/use.test.ts'), JSON.stringify(plan.tests));
+    assert.ok(['low', 'medium', 'high'].includes(plan.risk.level));
+    assert.ok(plan.steps.length >= 3);
+    await i.close();
+});
+test('large-repository and semantic budgets are configurable but bounded', () => {
+    const cfg = configFromEnv({ APEX_V2_MAX_FILES: '1000', APEX_V2_MAX_CHUNKS: '5000', APEX_V2_SEMANTIC_FILES: '250' });
+    assert.equal(cfg.limits.files, 1000);
+    assert.equal(cfg.limits.chunks, 5000);
+    assert.equal(cfg.semanticLimits.files, 250);
+    assert.throws(() => configFromEnv({ APEX_V2_MAX_FILES: '10' }), /bounded integer/);
+    assert.throws(() => configFromEnv({ APEX_V2_SEMANTIC_EDGES: '999999999' }), /bounded integer/);
 });
