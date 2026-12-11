@@ -1,0 +1,86 @@
+import { Plugin } from '@opencode/plugin';
+import { realpath } from 'node:fs/promises';
+import { WorkerClient } from './client.mjs';
+import { ApexRPC, empty, searchInput } from './rpc';
+export default Plugin.define({
+    id: 'apex.code.index',
+    async setup(ctx) {
+        const root = await realpath(ctx.location.directory);
+        let emitStatus: ((status: Record<string, unknown>) => void) | undefined;
+        const worker = new WorkerClient(root, {
+            node: process.env.APEX_V2_NODE_BIN ?? 'node',
+            onStatus: (status: Record<string, unknown>) => emitStatus?.(status),
+        });
+        try {
+            const registration = await ctx.rpc.register(ApexRPC, {
+                status: async () => worker.status,
+                refresh: async (_input, context) => worker.call('refresh', {}, context.signal),
+                control: async (input, context) => worker.call('control', input, context.signal),
+                search: async (input, context) => worker.call('search', input, context.signal),
+            });
+            let lastEvent = 0;
+            emitStatus = (status) => {
+                if (Date.now() - lastEvent < 250)
+                    return;
+                lastEvent = Date.now();
+                void registration.events.emit('updated', status).catch(() => { });
+            };
+            // Resolve the invocation's real location before returning source. Do not silently
+            // substitute the plugin instance location for another session/worktree.
+            async function assertScope(context: {
+                sessionID: Parameters<typeof ctx.session.get>[0]['sessionID'];
+            }) {
+                const response = await ctx.session.get({ sessionID: context.sessionID });
+                const session = response as unknown as {
+                    location?: {
+                        directory?: string;
+                    };
+                    data?: {
+                        location?: {
+                            directory?: string;
+                        };
+                    };
+                };
+                const directory = session.location?.directory ?? session.data?.location?.directory;
+                if (!directory || await realpath(directory) !== root)
+                    throw new Error('Apex index is scoped to its launch directory; open the matching workspace or use native file tools.');
+            }
+            const descriptions = {
+                apex_search: 'Find code for a task using adaptive exact, lexical and optional semantic retrieval. Results include source hashes and line ranges; verify before editing.',
+                apex_symbol: 'Locate a named declaration or exact file path. Result parser and exact matches identify provenance.',
+                apex_trace: 'Trace bounded compiler-resolved in-workspace TypeScript calls/references and syntactic imports; verify the cited source.',
+                apex_impact: 'Find bounded reverse compiler references/calls and candidate relative importers; verify the affected contracts and tests.',
+                apex_context: 'Return bounded relevant source snippets and related dependencies for a coding task.',
+            } as const;
+            await ctx.tool.transform(editor => {
+                for (const [name, description] of Object.entries(descriptions)) {
+                    editor.add({ name, description, input: searchInput, options: { codemode: false },
+                        execute: async (input, context) => {
+                            await assertScope(context);
+                            const modes: Record<string, string> = { apex_symbol: 'symbol', apex_trace: 'trace', apex_impact: 'impact', apex_context: 'context' };
+                            const args = input as {
+                                query: string;
+                                mode?: string;
+                                limit?: number;
+                                prefix?: string;
+                                maxChars?: number;
+                            };
+                            const result = await worker.call('search', { ...args, mode: modes[name] ?? args.mode ?? 'auto' }, context.signal);
+                            return { content: JSON.stringify(result) };
+                        },
+                    });
+                }
+                editor.add({ name: 'apex_map', description: 'Inspect bounded repository inventory and index coverage.', input: empty, options: { codemode: false }, execute: async (_input, context) => {
+                        await assertScope(context);
+                        return { content: JSON.stringify(await worker.call('map', {}, context.signal)) };
+                    } });
+            });
+            // Registration ownership belongs to the host. Explicitly shut down the worker on unload.
+            return async () => { emitStatus = undefined; await worker.close(); };
+        }
+        catch (error) {
+            await worker.close();
+            throw error;
+        }
+    },
+});

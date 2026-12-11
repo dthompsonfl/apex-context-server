@@ -1,0 +1,45 @@
+name: Apex V2 native integration
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-fund
+      - run: node --test opencode/v2/test/*.test.mjs
+      - run: node opencode/v2/benchmark.mjs
+      - run: node opencode/v2/scale-benchmark.mjs 500
+  native-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-fund
+      - name: Install pinned native SDK and peer packages
+        run: |
+          if [ -f opencode/v2/package-lock.json ]; then
+            npm ci --prefix opencode/v2 --ignore-scripts --no-fund
+          else
+            npm install --prefix opencode/v2 --ignore-scripts --no-fund
+          fi
+      - run: ./node_modules/.bin/tsc --project opencode/v2/tsconfig.json
+      - name: Install pinned OpenCode V2 CLI into isolated prefix
+        run: npm install --prefix "$RUNNER_TEMP/apex-native-cli" --no-save --no-audit --no-fund @opencode/cli@2.5.0
+      - name: Real native tool smoke with deterministic loopback model
+        env:
+          OPENCODE_BIN: ${{ runner.temp }}/apex-native-cli/node_modules/.bin/opencode
+        run: node opencode/v2/host-smoke.mjs

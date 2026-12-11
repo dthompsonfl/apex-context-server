@@ -1,0 +1,34 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+import { parserVersion } from './engine/parser.mjs';
+const require = createRequire(import.meta.url);
+const checks = [];
+function check(name, fn, required = true) { try {
+    checks.push({ name, ok: true, detail: fn(), required });
+}
+catch (e) {
+    checks.push({ name, ok: false, detail: String(e.message ?? e).slice(0, 300), required });
+} }
+check('Node 22.13+', () => { const [major, minor] = process.versions.node.split('.').map(Number); if (major < 22 || major === 22 && minor < 13)
+    throw new Error('Node 22.13+ required'); return process.version; });
+check('Git', () => execFileSync('git', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim());
+check('SQLite and FTS5', () => { const db = new DatabaseSync(':memory:'); try {
+    db.exec("CREATE VIRTUAL TABLE probe USING fts5(text); INSERT INTO probe VALUES('apex');");
+    if (db.prepare("SELECT count(*) n FROM probe WHERE probe MATCH 'apex'").get().n !== 1)
+        throw new Error('FTS5 query failed');
+    return db.prepare('SELECT sqlite_version() version').get().version;
+}
+finally {
+    db.close();
+} });
+check('TypeScript parser', () => { if (!parserVersion.startsWith('typescript-'))
+    throw new Error('Install root dependencies'); return parserVersion; });
+check('OpenCode host', () => { const v = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim(); if (v !== '2.5.0')
+    throw new Error(`Found ${v}; target is 2.5.0`); return v; });
+check('OpenCode SDK resolvable', () => require.resolve('@opencode/plugin'));
+check('OpenTUI resolvable', () => require.resolve('@opentui/solid'));
+console.log(JSON.stringify({ ok: checks.every(c => c.ok || !c.required), checks, note: 'Doctor checks prerequisites, not real native tool/TUI behavior.' }, null, 2));
+if (checks.some(c => !c.ok && c.required))
+    process.exitCode = 1;

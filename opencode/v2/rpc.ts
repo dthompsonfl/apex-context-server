@@ -1,0 +1,20 @@
+import { Rpc } from '@opencode/plugin/rpc';
+export const empty = { type: 'object', additionalProperties: false } as const;
+export const searchInput = {
+    type: 'object', properties: {
+        query: { type: 'string', minLength: 1, maxLength: 512 },
+        mode: { type: 'string', enum: ['auto', 'lexical', 'dense', 'hybrid', 'symbol', 'trace', 'impact', 'context', 'literal'] },
+        limit: { type: 'integer', minimum: 1, maximum: 20 },
+        prefix: { type: 'string', maxLength: 512 },
+        maxChars: { type: 'integer', minimum: 1500, maximum: 40000 },
+    }, required: ['query'], additionalProperties: false,
+} as const;
+export const ApexRPC = Rpc.define({
+    id: 'apex.code.index',
+    methods: {
+        status: { input: empty, output: { type: 'object', additionalProperties: true } },
+        refresh: { input: empty, output: { type: 'object', additionalProperties: true } },
+        control: { input: { type: 'object', properties: { action: { type: 'string', enum: ['pause', 'resume', 'rebuild', 'refresh'] } }, required: ['action'], additionalProperties: false }, output: { type: 'object', additionalProperties: true } },
+        search: { input: searchInput, output: { type: 'object', additionalProperties: true } },
+    }, events: { updated: { schema: { type: 'object', additionalProperties: true } } },
+});

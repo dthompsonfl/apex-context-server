@@ -1,0 +1,66 @@
+# Apex Code Intelligence V2 — authoritative migration and acceptance ledger
+
+**Base:** `dthompsonfl/apex-context-server` `main` at `e1980ee6c3c9e71516a9af495a5959153eed5c9b`, confirmed through the GitHub connector on December 11, 2026. The base tree has none of the added paths. This consolidated patch replaces the earlier 0.1.0 preview patch. Use the separate upgrade patch only if the exact earlier preview is already applied. Do not apply both. Existing V1/MCP source, lockfile, installer, tests and CI are preserved.
+
+**Version:** native package 0.2.0; pinned target OpenCode 2.5.0 and plugin SDK 2.5.0; OpenTUI 0.9.13 and Solid 1.9.17 from the tagged host catalog. Node 22.13+ with SQLite FTS5; Git. The newer 2.5.1 release was observed, but its compatibility is not established here. The local installer rejects other host versions by default. The root V1 package retains Node 20/22 support.
+
+## Scope and architecture
+
+The engine is a single dedicated Node worker per canonical workspace, with SQLite metadata, chunks, FTS5, compiler edges, durable dirty markers and optional dense vectors. The native server adapter, TUI and CLI share the V2 engine. No remote embedding or reranking is enabled by default. No global configuration is changed by applying this patch. The original V1 engine remains independent until its existing 15-tool contract can be migrated and fully regression-tested; do not advertise a shared V1/V2 core yet.
+
+| Capability | Actual implementation |
+|---|---|
+| Incremental indexing | Per-file transactional replacement, recursive watcher dirty journal, debounced incremental reconciliation, periodic full content-hash reconciliation, manual refresh, pause/resume/rebuild. New or removed files handled by Git membership. Compiler graph is rebuilt on source/config change. |
+| Structural extraction | TypeScript/JavaScript syntax, qualified declarations, source ranges, bounded syntax parsing; embedded Vue/Svelte/Astro scripts/frontmatter with source coordinates; explicitly labeled declaration heuristics for Prisma/Python/GraphQL/SQL/Rust/Go; plain-text fallback. |
+| Semantic graph | Bounded TypeScript compiler program over authorized, redacted, in-memory sources. Supports relative resolution, selected tsconfig paths/baseUrl/relative inheritance and workspace package exports/entry fallbacks. Call/reference edges include source and target lines. No external libraries, repository plugins, build execution or arbitrary compiler filesystem reads. |
+| Retrieval | Exact declaration/path, literal punctuation-sensitive search, code-aware FTS5 BM25, optional bounded cosine dense retrieval, weighted reciprocal rank fusion, graph expansion and optional local reranking. Scope filters precede candidate ranking. Source/path/hash checks before return; context character and result limits. |
+| Native OpenCode | Six registered tools, location-scoped RPC, status sidebar/footer, native fullscreen and side panel, search laboratory with lexical/dense/hybrid comparison and source detail, confirmed rebuild and pause/resume controls. Source reviewed against the 2.5.0 SDK, host execution still gated. |
+| Setup | Dry-run project/user installer; JSONC insertion preserving comments and existing settings; ownership/recovery manifest; conflict refusal; exact uninstall when unchanged. Requires explicit global scope. |
+| Verification | Sixteen engine/worker/installer tests, synthetic retrieval and 500-file scale benchmarks, syntax checks; `verify-local.sh`, prerequisite doctor, real native agent smoke using isolated loopback model, separate CI workflow. |
+
+## Evidence at delivery
+
+Container: Linux, Node 22.16.0, Git 2.47.3, SQLite 3.49.1, TypeScript 5.8.3. The prior patch was recovered, applied and its original eight tests reproduced. The final revised suite passes 16/16, including real Git worktree isolation, nested watcher events, exact scoped candidate selection after 150 distractors, compiler-resolved aliases and internal package calls, stale source rejection, hardlink and symlink rejection, loopback inference stubs, worker transport, pause/resume/rebuild, JSONC preservation and recovery/conflict refusal. Native TS/TSX parsed/transpiled, not SDK typechecked. Eight-file and 500-file synthetic benchmarks executed; they are not evidence of real repository superiority or actual model quality. The scale benchmark injects one dirty path and measures graph rebuild as part of incremental refresh.
+
+The full Git checkout, npm registry access, real `opencode` binary, `@opencode/plugin` and OpenTUI dependencies were unavailable in the authoring container. A full clean checkout and actual SDK/CLI/TUI acceptance have **not** occurred. A generated dependency lockfile is therefore not included; direct versions are pinned but transitive resolution must be reviewed and locked on the target machine. The new workflow intentionally fails on typecheck or native tool smoke failures rather than asserting unsupported compatibility. No remote Git push occurred.
+
+## Release gates
+
+| Gate | Required evidence | Status |
+|---|---|---|
+| G0 | Exact base/clean paths, patch check on actual repo | Base tree confirmed; additive patch/upgrade verified on isolated fixtures; full repo local check required |
+| G1 | Original V1 locked dependencies, build, typecheck, all tests, integration, security, installer, guard and package smoke | Required on actual repo |
+| G2 | V2 engine/worker/installer regression suite | 16/16 passed in authoring container |
+| G3 | Real SDK install, lockfile, native typecheck and CLI smoke | Required; missing host/dependencies in container |
+| G4 | Real TUI panel/sidebar, commands and actual tool invocation | Required on installed host |
+| G5 | Cross-session/location permissions, worker cleanup, source/secret policy, crash recovery | Engine fixtures pass selected cases; real host acceptance required |
+| G6 | Representative real-code held-out retrieval and agent task benchmarks | Not established; only synthetic results |
+| G7 | Review dependency lock, run CI exact commit, reversible rollout | Required before main promotion |
+
+From a real patched checkout run `bash opencode/v2/verify-local.sh`. It runs the original test ladder, V2 tests/benchmark, SDK installation, actual typecheck, doctor and deterministic local-provider native agent smoke. The smoke creates a temporary Git repo with no user credentials, isolated HOME/XDG config, and a local stub model. It requires actual native `apex_symbol` and `apex_context` results to reach the model through the real OpenCode tool pipeline. A missing tool, failed SDK typecheck, denied plugin authorization, timeout or absent binary is a release failure, not a pass. If `OPENCODE_BIN` is set for the smoke, doctor still checks the `opencode` on PATH; ensure PATH points to the same version.
+
+### Manual TUI acceptance (not replaceable by syntax checks)
+
+1. Use a disposable Git repository, install root/SDK dependencies, and run the project-scoped installer dry-run followed by install. Authorize only this local reviewed plugin through the host's normal policy if required. Do not bypass permissions. Start OpenCode using the actual 2.5.0 binary in that workspace.
+2. Confirm six native agent tools exist and real source appears in `apex_symbol`/`apex_context`. Confirm source lines and hashes match actual files. Enable optional inference only against the intended local endpoint and pinned weights.
+3. In an active session, verify `/indexing` opens the full native panel; `/apex-index-toggle` opens the side panel; `/apex-index-close` closes it. Inspect right sidebar and prompt/footer at narrow and wide terminal sizes. Status must match the current session location.
+4. Run `/apex-controls` and verify pause, nested file edit, stale result rejection, resume, manual refresh and confirmed rebuild. Ensure no source files or V1 files/cache are deleted. Run `/apex-search`, compare modes and open a source snippet. Switch session/worktree while a dialog or RPC is pending; no cross-location snippets or wrong-workspace rebuild may occur.
+5. Test disabled inference, unavailable endpoint, no Git project, unavailable worker, plugin unload/reload, external edit/rename/delete, new branch/worktree, and restart. Verify writer-lock ownership and normal recovery. Uninstall in the fixture and confirm the original config bytes are restored; repeat with intervening user edits and verify conflict refusal.
+6. Record exact CLI, SDK, dependency lock, host platform, patch commit, test evidence and screenshots/terminal observations. Resolve every failure before enabling globally or merging into main.
+
+## Known limits and next decision points
+
+- No Tree-sitter grammar suite or full multilingual language-server semantics; fallback declaration recognition is not a compiler. TypeScript graph excludes external libraries, dynamic dispatch completeness, template references and full conditional export/config semantics. Relationships are index-snapshot evidence, not a guarantee that all transitively related files remain unchanged. Endpoints are reverified before return. A changed intermediate re-export/config may require reconciliation before graph completeness returns.
+- Exact vectors are bounded by configured chunk count and 64 MiB; no ANN/LanceDB/Qdrant adapter or shared cross-worktree vector cache. Separate worktree stores avoid unauthorized sharing. Real code-specific embedding/reranking models must be benchmarked against local hardware; no hosted endpoint is configured by default.
+- File watchers and polling are bounded but recursive native watch can be costly on very large ignored trees. A periodic full reconciliation remains necessary; compiler graph rebuilds may dominate incremental time. The 500-file synthetic run observed an incremental refresh slower than warm full reconciliation, so no blanket speedup claim is justified. Optimize from representative measured traces.
+- No migration of existing 15 V1 tools to V2 core, no forced prompt injection, no agentic evaluation results, no guarantee smaller models choose tools correctly. Preserve native grep/read and compiler tools. Benchmark actual coding-task completion before changing defaults.
+- Source redaction is heuristic; local endpoint may proxy elsewhere; retrieved snippets sent to the agent's model follow that provider's policy. No public network service or OS sandbox. A private cache contains sensitive source-derived data; old cached pages can survive deletion, so do not treat rebuild as secure erasure.
+- Installer config writes use an atomic rename and an owner journal, but arbitrary concurrent external edits cannot be fully serialized. Do not edit config while installer is active; divergent files are refused. Crash lock cleanup requires explicit owner verification.
+
+Do not mark the complete research roadmap or production release finished merely because a patch applies or engine tests pass. Maintain this ledger as the canonical evidence record, add the exact verified host and benchmark results, and use a reviewed branch before main.
+
+## Primary references
+
+- [OpenCode plugin packaging](https://opencode.ai/docs/build/plugins), [native tools](https://opencode.ai/docs/build/plugins/server/), [RPC](https://opencode.ai/docs/build/plugins/rpc/), [TUI](https://opencode.ai/docs/build/plugins/cli/)
+- [Tagged 2.5.0 plugin manifest](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/plugin/package.json), [tagged TUI context](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/plugin/src/tui/context.ts), [tool context](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/plugin/src/promise/tool.ts), [tool schema](https://github.com/anomalyco/opencode/blob/v2.5.0/packages/schema/src/tool.ts)
+- [Kilo indexing architecture and source](https://github.com/Kilo-Org/kilocode/tree/main/packages/kilo-indexing), [worktree overlay](https://github.com/Kilo-Org/kilocode/blob/main/packages/kilo-indexing/src/indexing/worktree-overlay.ts). Design inspiration only; no Kilo code vendored.

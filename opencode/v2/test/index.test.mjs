@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, unlink, rename, symlink, readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { ApexIndex } from '../engine/index.mjs';
+import { configFromEnv, encodeVector, cosine } from '../engine/inference.mjs';
+import { safeRead, allowed } from '../engine/policy.mjs';
+import { parse, parserVersion, tokens } from '../engine/parser.mjs';
+async function fixture(t, config = {}) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'apex-v2-test-')), root = path.join(dir, 'repo'), cacheDir = path.join(dir, 'cache');
+    await mkdir(root);
+    execFileSync('git', ['init', '-q', root]);
+    const handles = [];
+    t.after(async () => { for (const h of handles)
+        await h.close(); await rm(dir, { recursive: true, force: true }); });
+    const put = async (rel, content) => { const file = path.join(root, rel); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, content); };
+    const open = async (cfg = config) => { const i = await ApexIndex.open(root, configFromEnv({ APEX_V2_AUTO: '0', ...cfg }), { cacheDir }); handles.push(i); return i; };
+    return { dir, root, cacheDir, put, open };
+}
+test('parser preserves line ranges, qualified methods, code tokens and imports', () => {
+    assert.match(parserVersion, /^typescript-/, 'Tests require ts-morph or TypeScript installed');
+    const p = parse('src/service.ts', "import {x} from './lib';\nexport class UserService {\n createUser() { return x(); }\n}\n");
+    assert.equal(p.parser, 'typescript-syntax');
+    assert.ok(p.symbols.some(s => s.qualified === 'UserService.createUser' && s.start === 3));
+    assert.deepEqual(p.imports, ['./lib']);
+    assert.ok(p.chunks.some(c => c.symbol === 'UserService.createUser' && c.start === 3));
+    assert.deepEqual(tokens('createUser createUser'), ['createuser', 'create', 'user', 'createuser', 'create', 'user']);
+    assert.equal(parse('src/a.py', 'def a():\n return 1').parser, 'declaration-heuristic');
+    assert.equal(parse('src/a.txt', 'ordinary text').parser, 'text-fallback');
+});
+test('incremental updates, persistent storage, exact symbol, BM25 and imports', async (t) => {
+    const f = await fixture(t);
+    await f.put('src/service.ts', "import {validateUser} from './validate';\nexport function createUser() { return validateUser(); }\n");
+    await f.put('src/validate.ts', 'export function validateUser() { return true; }\n');
+    await f.put('src/tests.ts', "import {createUser} from './service';\nexport function testUser() { return createUser(); }\n");
+    let i = await f.open();
+    let s = await i.refresh();
+    assert.equal(s.files, 3);
+    assert.equal(s.changed, 3);
+    assert.equal(s.phase, 'ready');
+    let r = await i.search({ query: 'createUser()', mode: 'symbol' });
+    assert.equal(r.results[0].path, 'src/service.ts');
+    assert.ok(r.results[0].channels.includes('exact'));
+    r = await i.search({ query: 'validate user', mode: 'lexical' });
+    assert.ok(r.results.some(x => x.path === 'src/validate.ts'));
+    r = await i.search({ query: 'createUser', mode: 'trace', limit: 20 });
+    assert.ok(r.results.some(x => x.path === 'src/tests.ts' && ['relative importer', 'compiler call', 'compiler reference'].includes(x.relationship?.reason)));
+    assert.ok(r.results.some(x => x.path === 'src/validate.ts' && ['relative import', 'compiler call', 'compiler reference'].includes(x.relationship?.reason)));
+    s = await i.refresh();
+    assert.equal(s.changed, 0);
+    assert.equal(s.deleted, 0);
+    await i.close();
+    i = await f.open();
+    s = await i.refresh();
+    assert.equal(s.changed, 0);
+    assert.equal(s.files, 3);
+    await f.put('src/service.ts', 'export function registerUser() { return 1; }\n');
+    r = await i.search({ query: 'createUser', mode: 'symbol' });
+    assert.ok(!r.results.some(x => x.path === 'src/service.ts'), 'old source never returned');
+    await i.refresh();
+    r = await i.search({ query: 'registerUser()', mode: 'symbol' });
+    assert.equal(r.results[0].path, 'src/service.ts');
+    await rename(path.join(f.root, 'src/validate.ts'), path.join(f.root, 'src/renamed.ts'));
+    await unlink(path.join(f.root, 'src/tests.ts'));
+    s = await i.refresh();
+    assert.equal(s.files, 2);
+    assert.equal(s.deleted, 2);
+    assert.equal(s.changed, 1);
+    r = await i.search({ query: 'validateUser', mode: 'symbol' });
+    assert.equal(r.results[0].path, 'src/renamed.ts');
+});
+test('ignore policy, symlinks, secret redaction, and no stale ignored source', async (t) => {
+    const f = await fixture(t);
+    await f.put('.gitignore', 'ignored.ts\n');
+    await f.put('ignored.ts', 'export const forbidden = 1');
+    await f.put('.env', 'SECRET=abcdefghijk');
+    await f.put('src/secrets.ts', 'export const forbidden = 2');
+    await f.put('src/good.ts', 'export const api_key = "abcdefghijklmnop";\nexport function visible() {}\n');
+    await writeFile(path.join(f.dir, 'outside.ts'), 'export const forbidden = 3');
+    await symlink(path.join(f.dir, 'outside.ts'), path.join(f.root, 'escape.ts'));
+    const i = await f.open();
+    const s = await i.refresh();
+    assert.equal(s.files, 1);
+    assert.ok(s.skipped >= 1);
+    assert.ok(!allowed('../outside.ts'));
+    await assert.rejects(safeRead(f.root, 'escape.ts'));
+    const source = await safeRead(f.root, 'src/good.ts');
+    assert.ok(!source.text.includes('abcdefghijklmnop'));
+    assert.match(source.text, /REDACTED_SECRET/);
+    const r = await i.search({ query: 'visible', mode: 'symbol' });
+    assert.ok(r.results.every(x => !x.code.includes('abcdefghijklmnop')));
+    await f.put('.gitignore', 'ignored.ts\nsrc/good.ts\n');
+    const after = await i.search({ query: 'visible', mode: 'lexical' });
+    assert.equal(after.results.length, 0);
+});
+test('writer lock and workspace isolation', async (t) => {
+    const f = await fixture(t);
+    await f.put('x.ts', 'export function onlyHere() {}');
+    const i = await f.open();
+    await assert.rejects(f.open(), /already owned/);
+    await i.refresh();
+    const other = path.join(f.dir, 'other');
+    await mkdir(other);
+    execFileSync('git', ['init', '-q', other]);
+    await writeFile(path.join(other, 'x.ts'), 'export function otherOnly() {}');
+    const j = await ApexIndex.open(other, configFromEnv({ APEX_V2_AUTO: '0' }), { cacheDir: f.cacheDir });
+    t.after(() => j.close());
+    await j.refresh();
+    assert.equal((await j.search({ query: 'onlyHere', mode: 'symbol' })).results.length, 0);
+    assert.equal((await j.search({ query: 'otherOnly', mode: 'symbol' })).results[0].path, 'x.ts');
+    await j.close();
+});
+async function inference(t) { let calls = 0, fail = false; const srv = createServer(async (req, res) => { let data = ''; for await (const chunk of req)
+    data += chunk; const body = JSON.parse(data); res.setHeader('Content-Type', 'application/json'); if (fail) {
+    res.statusCode = 503;
+    res.end('{}');
+    return;
+} if (req.url === '/embed') {
+    calls += body.input.length;
+    res.end(JSON.stringify({ embeddings: body.input.map(s => /alpha|first/i.test(s) ? [1, 0, 0] : [0, 1, 0]) }));
+}
+else if (req.url === '/rerank') {
+    res.end(JSON.stringify({ results: body.documents.map((_d, i) => ({ index: i, relevance_score: i })) }));
+}
+else {
+    res.statusCode = 404;
+    res.end('{}');
+} }); await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => srv.close(r))); const port = srv.address().port; return { get calls() { return calls; }, fail() { fail = true; }, env: { APEX_V2_EMBED_MODEL: 'fake-code', APEX_V2_EMBED_REVISION: 'test1', APEX_V2_EMBED_DIM: '3', APEX_V2_EMBED_URL: `http://127.0.0.1:${port}/embed`, APEX_V2_RERANK_URL: `http://127.0.0.1:${port}/rerank`, APEX_V2_RERANK_MODEL: 'fake-rerank' } }; }
+test('local embedding cache, dense search, reranker and graceful fallback', async (t) => {
+    const fake = await inference(t);
+    const f = await fixture(t, fake.env);
+    await f.put('alpha.ts', 'export function alpha() { return 1; }');
+    await f.put('beta.ts', 'export function beta() { return 2; }');
+    let i = await f.open();
+    const s = await i.refresh();
+    assert.equal(s.vectors, s.chunks);
+    assert.equal(s.embedding, 'ready');
+    const initial = fake.calls;
+    assert.equal(initial, 2);
+    await i.refresh();
+    assert.equal(fake.calls, initial);
+    let r = await i.search({ query: 'first', mode: 'dense' });
+    assert.equal(r.results[0].path, 'alpha.ts');
+    assert.ok(r.notes.includes('dense: complete exact cosine'));
+    r = await i.search({ query: 'function', mode: 'hybrid' });
+    assert.ok(r.notes.includes('local reranker applied'));
+    await f.put('beta.ts', 'export function beta() { return 3; }');
+    const before = fake.calls;
+    await i.refresh();
+    assert.equal(fake.calls, before + 1);
+    fake.fail();
+    r = await i.search({ query: 'alpha', mode: 'hybrid' });
+    assert.ok(r.results.some(x => x.path === 'alpha.ts'));
+    assert.ok(r.notes.some(x => x.startsWith('dense unavailable')));
+    await i.close();
+    i = await f.open({ ...fake.env, APEX_V2_EMBED_REVISION: 'test2' });
+    const degraded = await i.refresh();
+    assert.equal(degraded.embedding, 'degraded');
+    assert.equal(degraded.vectors, 0);
+});
+test('limits, validation, cancellation and vector profile safety', async (t) => {
+    assert.throws(() => configFromEnv({ APEX_V2_EMBED_MODEL: 'x', APEX_V2_EMBED_REVISION: 'r', APEX_V2_EMBED_DIM: '2', APEX_V2_EMBED_URL: 'https://example.com' }), /loopback/);
+    assert.throws(() => encodeVector([0, 0], 2));
+    assert.throws(() => encodeVector([1, 2, 3], 2));
+    assert.ok(Math.abs(cosine(encodeVector([1, 2], 2), encodeVector([1, 2], 2)) - 1) < 1e-6);
+    const f = await fixture(t);
+    await f.put('a.ts', 'export function a() {}');
+    const i = await f.open();
+    await i.refresh();
+    await assert.rejects(i.search({ query: 'x'.repeat(513) }));
+    await assert.rejects(i.search({ query: 'a', prefix: '../' }));
+    const ctrl = new AbortController();
+    ctrl.abort();
+    await assert.rejects(i.search({ query: 'a' }, ctrl.signal));
+});

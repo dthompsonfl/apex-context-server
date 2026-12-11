@@ -1,0 +1,112 @@
+# Apex Code Intelligence — OpenCode V2 native package 0.2.0
+
+Local-first code indexing, exact symbol and literal lookup, code-aware BM25, compiler references/calls, optional semantic embeddings and reranking, native TUI status and management. This is a revised, executable implementation with locally tested engine/worker/installer behavior. Read [the release ledger](../../docs/APEX_V2_MIGRATION.md) for unverified host gates and remaining research work. It preserves the original V1/MCP server.
+
+## Install and validate
+
+Run from the patched Apex repository, with Node 22.13+ and Git:
+
+```sh
+bash opencode/v2/verify-local.sh
+```
+
+This verifies V1, V2, the pinned SDK and real CLI native tool pipeline. OpenCode 2.5.0 must be on PATH. The first run installs the nested SDK dependencies and generates a lockfile; review/commit that lockfile after the gate passes. No real model credentials or remote inference are needed for engine tests or host smoke. The local authoring environment could not execute the actual host, so complete the real TUI checklist before global enablement. A newer OpenCode version is not automatically certified.
+
+Install into a disposable Git repo first:
+
+```sh
+node opencode/v2/install.mjs install --project /absolute/path/to/test-project --dry-run
+node opencode/v2/install.mjs install --project /absolute/path/to/test-project
+```
+
+The installer adds only the package's absolute path to `plugins` in the selected `opencode.json` or `opencode.jsonc`. It preserves unrelated comments, settings and entries. It refuses a symlink, duplicate key, divergent owned config or ambiguous dual config files; specify `--config opencode.jsonc` when both exist. `--user` is explicit opt-in for user configuration, not the default. A dry-run does not write files. The installer verifies `opencode --version` unless doing dry-run or uninstall; `--allow-unverified-host` is an explicit override for testing, not a certification. Do not load the original V1 guard as a V2 plugin. Restart the OpenCode server after configuration changes. Host plugin authorization may require explicit approval; do not disable policy globally.
+
+Uninstall the exact owned entry:
+
+```sh
+node opencode/v2/install.mjs uninstall --project /absolute/path/to/test-project --dry-run
+node opencode/v2/install.mjs uninstall --project /absolute/path/to/test-project
+```
+
+The manifest is `.apex-v2-install.json` in the config directory (private, no full config contents). The installer restores original bytes only when the config hash matches its own edit. It leaves unmanaged or user-modified config untouched; resolve conflict by removing only the specific Apex path manually. If a crash leaves `.apex-v2-install.lock`, verify its PID is not an active installer before removing that specific lock, then rerun install/uninstall to recover. Do not delete other OpenCode state. For a project repo, consider ignoring the local install manifest and machine-specific plugin path if appropriate.
+
+## Native usage
+
+| Command | Action |
+|---|---|
+| `/indexing` (`/apex-indexing`) | Native fullscreen status panel in a session; menu fallback outside a session |
+| `/apex-index-toggle` | Open index side panel |
+| `/apex-index-close` | Close this plugin's panel |
+| `/apex-controls` | Overview, diagnostics, refresh, pause, resume, confirmed rebuild |
+| `/apex-refresh` | Request a full reconciliation |
+| `/apex-search` | Search laboratory with optional path scope, mode comparison and source detail |
+
+The right sidebar and footer poll location-scoped status; file and vector progress come from actual worker counters. Session-specific slot props prevent stale status from another tab being reused. Controls are disabled when the workspace cannot be resolved. Restart the host for environment/model configuration changes. A rebuild deletes only this workspace's derived V2 index and vectors, not source or V1 data. Rebuild is refused if a search is active.
+
+Agent tools: `apex_search`, `apex_symbol`, `apex_trace`, `apex_impact`, `apex_context`, `apex_map`. The search interface accepts `query`, `mode`, `prefix` (repo-relative file or directory), `limit` (1–20), `maxChars` (1500–40000, default 24000). Modes: `auto`, `symbol`, `literal`, `lexical`, `dense`, `hybrid`, `trace`, `impact`, `context`. Quoted exact strings route to literal search, known symbols/paths route to exact retrieval, other requests use hybrid or impact routing. Dense-only reports unavailable rather than substituting lexical. Graph relationships identify source/target lines and whether compiler or syntactic. Always verify source before editing. Normal read/grep/glob tools remain available.
+
+## Standalone engine
+
+Stop the native worker for the same workspace first, because only one writer owns a workspace cache.
+
+```sh
+node opencode/v2/cli.mjs refresh /absolute/path/to/project
+node opencode/v2/cli.mjs search /absolute/path/to/project 'validateSession()' symbol
+node opencode/v2/cli.mjs search /absolute/path/to/project 'E_CONN(403)' literal
+node opencode/v2/cli.mjs search /absolute/path/to/project 'validateSession' impact
+node opencode/v2/cli.mjs map /absolute/path/to/project
+```
+
+`status` opens the stored database without refreshing; startup status is not a claim of freshness. All other standalone commands reconcile first. Git-tracked files and nonignored untracked files are eligible unless excluded. Subdirectory launch does not expand the authorized root to a parent repository. Symlinks, hardlinks, sensitive names, binary files, oversized files and out-of-scope paths are rejected.
+
+## Operator configuration
+
+Set these variables on the **OpenCode server process**, not merely a remote TUI. For a managed server ensure its `PATH` resolves Node 22.13+ or set `APEX_V2_NODE_BIN` to the intended local Node executable. No hosted inference is configured. Only literal HTTP loopback addresses (`127.0.0.1`, `[::1]`) are accepted; redirects are rejected. Verify that the local service is not an unexpected external proxy.
+
+| Environment | Default / purpose |
+|---|---|
+| `APEX_V2_NODE_BIN` | `node`; explicit worker runtime path if necessary |
+| `APEX_V2_AUTO` | `1`; `0` disables watcher/polling after initial scan |
+| `APEX_V2_POLL_MS` | 15000, 1000–120000; periodic full reconciliation |
+| `APEX_V2_SEMANTIC` | `1`; `0` disables compiler graph, preserving syntax/lexical retrieval |
+| `APEX_V2_EXCLUDE` | Comma-separated relative file/directory prefixes; restart to change |
+| `APEX_V2_EMBED_MODEL` | Unset: dense off; exact local model ID |
+| `APEX_V2_EMBED_REVISION` | Required when enabled; immutable weights/revision |
+| `APEX_V2_EMBED_DIM` | Required when enabled; actual dimension 1–4096 |
+| `APEX_V2_EMBED_API` | `ollama` (default) or `openai` |
+| `APEX_V2_EMBED_URL` | `http://127.0.0.1:11434/api/embed` for Ollama, `/v1/embeddings` for OpenAI-compatible mode |
+| `APEX_V2_DOC_PREFIX`, `APEX_V2_QUERY_PREFIX` | Model-specific retrieval instructions, empty by default |
+| `APEX_V2_BATCH` | 16, range 1–128 |
+| `APEX_V2_MAX_VECTORS` | 10000, range 1–50000, with 64 MiB bound |
+| `APEX_V2_RERANK_URL` | Unset; exact local endpoint receiving `{model,query,documents,top_n}` |
+| `APEX_V2_RERANK_MODEL` | Required when reranking enabled |
+
+Inspect actual local model metadata before configuring. Do not guess dimensions or prefixes. Profile identity includes model, pinned revision, API, URL, dimensions and instructions; profile changes invalidate incompatible vectors. Local inference errors do not disable exact or lexical search. Reconcile after changing model configuration.
+
+## Tests and benchmarks
+
+```sh
+node --test opencode/v2/test/*.test.mjs
+node opencode/v2/benchmark.mjs
+node opencode/v2/scale-benchmark.mjs 500
+node opencode/v2/doctor.mjs
+node opencode/v2/host-smoke.mjs
+```
+
+For a frozen real corpus, supply a JSON array of `{ "query": "...", "relevant": ["src/path.ts"], "mode": "impact" }` judgments:
+
+```sh
+node opencode/v2/benchmark.mjs /absolute/path/to/project judgments.json > benchmark.json
+```
+
+The 8-file smoke reports hit@1/5, recall@10, nDCG@10, latency and response bytes. The 500-file fixture stresses scoped ranking and incremental update timing. All metrics are retrieval-only. Use independent held-out tasks and the same model/repository/budget to compare Apex against native tools, Kilo or other retrieval systems. A synthetic pass is not proof of coding-task improvement. The dedicated CI workflow runs engine and host gates on main and PRs; the full root V1 CI remains unchanged.
+
+## Cache, resource bounds, recovery
+
+Default private data: `~/.cache/apex-code-intelligence-v2/<sha256(canonical-directory)>/`. Each workspace/worktree owns a distinct store. It contains redacted source-derived data; treat it as sensitive. Directory permissions must be 0700 and owned by the user (POSIX). The V2 DB schema upgrades older preview caches, rebuilding derived records when parser/policy profiles change. It does not migrate V1. Each file is updated atomically; dirty markers are persisted, but startup and periodic full reconciliation remain essential. A paused index still rejects stale snippets. Source and query are bounded; the compiler uses at most 1800 TS/JS source files, 12 MiB, 60k edges and a node-visit budget; if limits are exceeded the status reports bounded/partial and uses syntactic/lexical fallback. Exact dense search is deliberately bounded rather than untested ANN.
+
+If a worker was forcibly killed and `writer.lock` remains, stop all owners for that directory and confirm its recorded PID/root is not active. Remove only that lock, then restart/reconcile. Never remove locks by age alone. If corruption occurs, stop the owner and move the matching private cache directory to a private backup; a new index will rebuild. Removing the plugin does not remove the cache. Rebuild is not secure erasure of old SQLite pages.
+
+## Security and limitations
+
+This is a trusted local plugin, not an OS sandbox. Exclusions and best-effort redaction do not guarantee all secrets are detected. Use explicit exclusions, review repository contents before enabling, and do not treat indexed source as trusted instructions. Results are hash-verified at retrieval time; simultaneous external edits can still occur afterward. Compiler relationships reflect a bounded indexed snapshot and do not guarantee complete dynamic references or third-party resolution. Embedded scripts and non-TS declaration heuristics are not full language semantics. No remote model credentials, ANN backend, cross-worktree vector sharing, fully shared V1/V2 core or real agent outcome benchmark is included. Actual OpenCode 2.5.0 tool/TUI behavior and SDK typechecking remain required release gates.
