@@ -35,11 +35,14 @@
     "smoke:host": "node host-smoke.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "2.5.0"
+    "@opencode/plugin": "^2.5.1"
   },
   "peerDependencies": {
     "@opentui/core": "0.9.13",
     "@opentui/solid": "0.9.13",
     "solid-js": "1.9.17"
+  },
+  "overrides": {
+    "tar": "^8.1.7"
   }
 }
