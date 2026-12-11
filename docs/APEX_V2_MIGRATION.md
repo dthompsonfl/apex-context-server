@@ -2,7 +2,7 @@
 
 **Base:** `dthompsonfl/apex-context-server` `main` at `e1980ee6c3c9e71516a9af495a5959153eed5c9b`, confirmed through the GitHub connector on December 11, 2026. The base tree has none of the added paths. This consolidated patch replaces the earlier 0.1.0 preview patch. Use the separate upgrade patch only if the exact earlier preview is already applied. Do not apply both. Existing V1/MCP source, lockfile, installer, tests and CI are preserved.
 
-**Version:** native package 0.2.0; pinned target OpenCode 2.5.0 and plugin SDK 2.5.0; OpenTUI 0.9.13 and Solid 1.9.17 from the tagged host catalog. Node 22.13+ with SQLite FTS5; Git. The newer 2.5.1 release was observed, but its compatibility is not established here. The local installer rejects other host versions by default. The root V1 package retains Node 20/22 support.
+**Version:** native package 0.2.0; pinned target OpenCode 2.5.0 and plugin SDK 2.5.0; OpenTUI 0.9.13 and Solid 1.9.17 from the tagged host catalog. Node 22.13+ with SQLite FTS5; Git. OpenCode 2.4.6 was additionally verified in the staging environment for native server tools, TUI sidebar/footer rendering, the `/indexing` menu, RPC status, and the dual-format raw-search guard; the full manual TUI checklist is still required. The newer 2.5.1 release was observed, but its compatibility is not established here. The local installer rejects other host versions by default. The root V1 package retains Node 20/22 support.
 
 ## Scope and architecture
 

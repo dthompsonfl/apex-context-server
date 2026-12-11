@@ -11,7 +11,7 @@ catch {
     }
     catch { /* explicit fallback */ }
 }
-export const parserVersion = ts ? `typescript-${ts.version}-apex-2` : 'text-fallback-apex-2';
+export const parserVersion = ts ? `typescript-${ts.version}-apex-4` : 'text-fallback-apex-4';
 export const tokens = value => (String(value).match(/[\p{L}\p{N}_$]+/gu) ?? []).flatMap(w => [...new Set([w, ...w.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').split(/[_$\s]+/)].filter(Boolean).map(v => v.toLowerCase().slice(0, 100)))]);
 export function queryTerms(value) { return [...new Set(tokens(value))].filter(t => !['the', 'a', 'an', 'to', 'in', 'of', 'is', 'for', 'and', 'how', 'where', 'what', 'find', 'does', 'which', 'this', 'that'].includes(t)).slice(0, 32); }
 const js = /\.(?:[cm]?[jt]s|[jt]sx)$/i;

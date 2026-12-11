@@ -2,14 +2,35 @@ import { Plugin } from '@opencode/plugin';
 import { realpath } from 'node:fs/promises';
 import { WorkerClient } from './client.mjs';
 import { ApexRPC, empty, searchInput } from './rpc';
+
+// Operator settings may come from the host plugin options as { env: { APEX_V2_*: value } }
+// in addition to the server process environment. Only Apex worker settings are accepted.
+function pluginEnv(options: Record<string, unknown> | undefined): Record<string, string> {
+    const env = options?.env;
+    if (!env || typeof env !== 'object' || Array.isArray(env))
+        return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(env as Record<string, unknown>)) {
+        if (!key.startsWith('APEX_V2_'))
+            continue;
+        if (typeof value === 'string')
+            out[key] = value;
+        else if (typeof value === 'number' || typeof value === 'boolean')
+            out[key] = String(value);
+    }
+    return out;
+}
+
 export default Plugin.define({
     id: 'apex.code.index',
     async setup(ctx) {
         const root = await realpath(ctx.location.directory);
+        const env = { ...process.env, ...pluginEnv(ctx.options) };
         let emitStatus: ((status: Record<string, unknown>) => void) | undefined;
         const worker = new WorkerClient(root, {
-            node: process.env.APEX_V2_NODE_BIN ?? 'node',
+            node: env.APEX_V2_NODE_BIN ?? 'node',
             onStatus: (status: Record<string, unknown>) => emitStatus?.(status),
+            env,
         });
         try {
             const registration = await ctx.rpc.register(ApexRPC, {

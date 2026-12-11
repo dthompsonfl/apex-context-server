@@ -3,14 +3,21 @@ import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/prom
 import os from "node:os";
 import path from "node:path";
 
-const CONFIG_DIR =
-  process.env.OPENCODE_CONFIG_DIR ||
-  path.join(os.homedir(), ".config", "opencode");
-const STATE_PATH = path.join(CONFIG_DIR, "apex-context-usage.json");
 const ALLOW_RAW_SEARCH_MARKER = "APEX_CONTEXT_ALLOW_RAW_SEARCH=1";
-const ROOT = path.resolve(process.env.APEX_CONTEXT_ROOT || process.cwd());
-const ROOT_HASH = hashRoot(ROOT);
+const FILE_EVENT_TYPES = [
+  "file.created",
+  "file.deleted",
+  "file.edited",
+  "file.renamed",
+  "file.moved",
+  "file.watcher.updated",
+  "workspace.changed",
+];
 
+/**
+ * OpenCode V1 plugin entrypoint.
+ * Kept as a named export so the V1 installer remains usable on V1 hosts.
+ */
 export const ApexContextGuard = async ({ client }) => {
   return {
     "tool.execute.before": async (input, output) => {
@@ -25,46 +32,10 @@ export const ApexContextGuard = async ({ client }) => {
       }
 
       const command = getCommand(output?.args ?? input?.args);
-      if (!command || command.includes(ALLOW_RAW_SEARCH_MARKER)) {
-        if (command?.includes(ALLOW_RAW_SEARCH_MARKER)) {
-          await updateWorkspaceState((state) => {
-            state.rawSearchAllowed = (state.rawSearchAllowed ?? 0) + 1;
-          });
-        }
-        return;
-      }
-
-      if (!isBroadSearchCommand(command)) {
-        return;
-      }
-
-      const strict = process.env.APEX_CONTEXT_GUARD_MODE === "strict";
-      await updateWorkspaceState((state) => {
-        if (strict) state.rawSearchBlocked = (state.rawSearchBlocked ?? 0) + 1;
-        else state.rawSearchWarned = (state.rawSearchWarned ?? 0) + 1;
-        state.lastBroadSearchCommand = command.slice(0, 500);
+      await evaluateBroadSearch(command, {
+        strict: isStrict(),
+        log: (level, message) => log(client, level, message),
       });
-
-      const message = [
-        "Apex Context Guard detected a broad CLI search.",
-        "",
-        "Use Apex instead:",
-        "- apex-context_search_code for text search",
-        "- apex-context_find_symbol for exported symbols",
-        "- apex-context_read_component_context before editing a symbol",
-        "",
-        `Blocked command: ${command}`,
-        "",
-        `If this shell search is truly required, rerun it with ${ALLOW_RAW_SEARCH_MARKER}.`,
-      ].join("\n");
-
-      await log(client, "warn", message);
-
-      if (!strict) {
-        return;
-      }
-
-      throw new Error(message);
     },
 
     "tool.execute.after": async (input) => {
@@ -88,18 +59,7 @@ export const ApexContextGuard = async ({ client }) => {
 
     event: async ({ event }) => {
       if (isFileLifecycleEvent(event?.type)) {
-        await updateWorkspaceState((state) => {
-          state.memoryStale = true;
-          state.lastFileEvent = event.type;
-          const changed = event?.properties?.file || event?.properties?.path;
-          if (changed && typeof changed === "string") {
-            if (event.type === "file.deleted") {
-              state.deletedFiles = uniqueStrings([...(state.deletedFiles ?? []), changed]);
-            } else {
-              state.changedFiles = uniqueStrings([...(state.changedFiles ?? []), changed]);
-            }
-          }
-        });
+        await recordFileEvent(event);
         return;
       }
 
@@ -115,6 +75,119 @@ export const ApexContextGuard = async ({ client }) => {
     },
   };
 };
+
+/**
+ * OpenCode V2 plugin entrypoint.
+ * V2 requires a default definition with an id and a setup (or effect) function.
+ * The shell hook is the V2 equivalent of the V1 tool.execute.before interception.
+ */
+export default {
+  id: "apex.context.guard",
+  async setup(ctx) {
+    const disposers = [];
+
+    if (typeof ctx?.shell?.hook === "function") {
+      ctx.shell.hook("create.before", async (input) => {
+        const command = typeof input?.command === "string" ? input.command.trim() : "";
+        await evaluateBroadSearch(command, {
+          strict: isStrict(),
+          log: (level, message) => console.warn(`[apex-context-guard] ${level}: ${message}`),
+        });
+      });
+    }
+
+    if (typeof ctx?.event?.subscribe === "function") {
+      const controller = new AbortController();
+      try {
+        const events = ctx.event.subscribe({ types: FILE_EVENT_TYPES });
+        void (async () => {
+          try {
+            for await (const event of events) {
+              if (controller.signal.aborted) break;
+              if (isFileLifecycleEvent(event?.type)) {
+                await recordFileEvent(event);
+              }
+            }
+          } catch {
+            // The event stream ending or being torn down must not break the host.
+          }
+        })();
+        disposers.push(() => controller.abort());
+      } catch {
+        // Older V2 hosts may not accept a type filter; telemetry is best-effort.
+      }
+    }
+
+    return () => {
+      for (const dispose of disposers) {
+        try {
+          dispose();
+        } catch {
+          // Cleanup is best-effort.
+        }
+      }
+    };
+  },
+};
+
+async function evaluateBroadSearch(command, { strict, log }) {
+  if (!command || command.includes(ALLOW_RAW_SEARCH_MARKER)) {
+    if (command?.includes(ALLOW_RAW_SEARCH_MARKER)) {
+      await updateWorkspaceState((state) => {
+        state.rawSearchAllowed = (state.rawSearchAllowed ?? 0) + 1;
+      });
+    }
+    return;
+  }
+
+  if (!isBroadSearchCommand(command)) {
+    return;
+  }
+
+  await updateWorkspaceState((state) => {
+    if (strict) state.rawSearchBlocked = (state.rawSearchBlocked ?? 0) + 1;
+    else state.rawSearchWarned = (state.rawSearchWarned ?? 0) + 1;
+    state.lastBroadSearchCommand = command.slice(0, 500);
+  });
+
+  const message = [
+    "Apex Context Guard detected a broad CLI search.",
+    "",
+    "Use Apex instead:",
+    "- apex-context_search_code for text search",
+    "- apex-context_find_symbol for exported symbols",
+    "- apex-context_read_component_context before editing a symbol",
+    "",
+    `Blocked command: ${command}`,
+    "",
+    `If this shell search is truly required, rerun it with ${ALLOW_RAW_SEARCH_MARKER}.`,
+  ].join("\n");
+
+  await log("warn", message);
+
+  if (strict) {
+    throw new Error(message);
+  }
+}
+
+async function recordFileEvent(event) {
+  await updateWorkspaceState((state) => {
+    state.memoryStale = true;
+    state.lastFileEvent = event.type;
+    const changed = event?.properties?.file || event?.properties?.path;
+    if (changed && typeof changed === "string") {
+      if (event.type === "file.deleted") {
+        state.deletedFiles = uniqueStrings([...(state.deletedFiles ?? []), changed]);
+      } else {
+        state.changedFiles = uniqueStrings([...(state.changedFiles ?? []), changed]);
+      }
+    }
+  });
+}
+
+function isStrict() {
+  return process.env.APEX_CONTEXT_GUARD_MODE === "strict";
+}
 
 function normalizeToolName(value) {
   return typeof value === "string" ? value.toLowerCase() : "";
@@ -171,18 +244,26 @@ function hasTargetedPath(command) {
 }
 
 function isFileLifecycleEvent(type) {
-  return [
-    "file.created",
-    "file.deleted",
-    "file.edited",
-    "file.renamed",
-    "file.moved",
-    "file.watcher.updated",
-    "workspace.changed",
-  ].includes(type);
+  return FILE_EVENT_TYPES.includes(type);
+}
+
+function configDir() {
+  return process.env.OPENCODE_CONFIG_DIR || path.join(os.homedir(), ".config", "opencode");
+}
+
+function statePath() {
+  return path.join(configDir(), "apex-context-usage.json");
+}
+
+function workspaceRoot() {
+  return path.resolve(process.env.APEX_CONTEXT_ROOT || process.cwd());
 }
 
 async function updateWorkspaceState(mutator) {
+  const CONFIG_DIR = configDir();
+  const STATE_PATH = statePath();
+  const ROOT = workspaceRoot();
+  const ROOT_HASH = hashRoot(ROOT);
   const lock = STATE_PATH + ".lock";
   await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
   let handle;

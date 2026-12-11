@@ -24,7 +24,7 @@ export function allowed(rel, excludes = []) {
     return extensions.has(path.extname(name).slice(1).toLowerCase()) || /^(?:Dockerfile(?:\..+)?|Makefile|CMakeLists\.txt|Gemfile|Rakefile)$/i.test(name);
 }
 export function redact(source) {
-    const rules = [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, /(["']?(?:private[_-]?key|password|secret|token|api[_-]?key|client[_-]?secret|access[_-]?key)["']?\s*[:=]\s*)["'][^"'\n]{8,}["']/gi, /\b[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*\s*[:=]\s*["']?[^"',;\s]{8,}["']?/gi, /\b(?:Basic\s+[A-Za-z0-9+/=]{12,}|Bearer\s+[A-Za-z0-9._~+/-]{16,})/g, /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"<>?#]+:[^\s/@'"<>?#]+@[^\s'"<>]+/gi, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, /\b(?:ghp_|gho_|github_pat_|sk-[A-Za-z0-9_-]{3,})[A-Za-z0-9_-]{16,}\b/g];
+    const rules = [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, /(["']?(?:private[_-]?key|password|secret|token|api[_-]?key|client[_-]?secret|access[_-]?key)["']?\s*[:=]\s*)["'][^"'\n]{8,}["']/gi, /\b[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*\s*[:=]\s*(?:["'][^"'\n]{8,}["']|[A-Za-z0-9+/_=-]{16,})/gi, /\b(?:Basic\s+[A-Za-z0-9+/=]{12,}|Bearer\s+[A-Za-z0-9._~+/-]{16,})/g, /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@'"<>?#]+:[^\s/@'"<>?#]+@[^\s'"<>]+/gi, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, /\b(?:ghp_|gho_|github_pat_|sk-[A-Za-z0-9_-]{3,})[A-Za-z0-9_-]{16,}\b/g];
     let text = source;
     for (const rule of rules)
         text = text.replace(rule, m => '[REDACTED_SECRET]' + '\n'.repeat((m.match(/\n/g) || []).length));
@@ -63,7 +63,7 @@ export async function safeRead(root, rel, excludes = [], signal) {
         if (bytes.includes(0))
             throw new Error('Binary file');
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n?/g, '\n');
-        return { hash: sha(bytes), text: redact(raw), bytes: offset, lines: raw.split('\n').length };
+        return { hash: sha(bytes), text: redact(raw), raw, bytes: offset, lines: raw.split('\n').length };
     }
     finally {
         await fd.close();

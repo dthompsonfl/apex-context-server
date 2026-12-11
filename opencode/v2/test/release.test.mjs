@@ -148,3 +148,12 @@ test('installer creates and removes only owned config, recovers interrupted inst
     assert.equal((await manage({ directory: dir, plugin, command: 'uninstall' })).state, 'uninstalled');
     await assert.rejects(readFile(file), { code: 'ENOENT' });
 });
+test('installer carries plugin options and restores the exact original config', async (t) => {
+    const dir = await temp(t), plugin = '/opt/example/apex', file = path.join(dir, 'opencode.json');
+    const entry = { package: plugin, options: { env: { APEX_V2_EMBED_MODEL: 'local-embed', APEX_V2_EMBED_DIM: 8 } } };
+    assert.equal((await manage({ directory: dir, plugin: entry })).state, 'installed');
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).plugins[0], entry);
+    assert.equal((await manage({ directory: dir, plugin: entry })).state, 'already-installed');
+    assert.equal((await manage({ directory: dir, plugin: { package: plugin }, command: 'uninstall' })).state, 'uninstalled');
+    await assert.rejects(readFile(file), { code: 'ENOENT' });
+});

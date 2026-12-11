@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "scope": "project",
+  "client": "v1",
+  "configPath": "/home/staging/projects/apex-context-server/opencode.json",
+  "configCreated": true,
+  "mcpCreated": true,
+  "server": {
+    "type": "local",
+    "command": [
+      "/home/staging/.nvm/versions/node/v24.21.0/bin/node",
+      "/home/staging/projects/apex-context-server/.opencode/apex-context-server/dist/index.js"
+    ],
+    "enabled": true,
+    "timeout": 30000
+  },
+  "owned": {
+    "/home/staging/projects/apex-context-server/.opencode/apex-context-server": "60f990ef5675612a8c0dda2531388d7c85ea10448f038ff7fe47117aa98a9da4",
+    "/home/staging/projects/apex-context-server/.opencode/apex-context-instructions.md": "4ecc928511ce28c1e03bae38a5e2c432c80804c3b1b1856099d0b4628d3cac58",
+    "/home/staging/projects/apex-context-server/.opencode/commands/apex.md": "947860c10ba1aa1a2f300a526de9ee945eb27d3000ac2a54e0e5d381e57cda28",
+    "/home/staging/projects/apex-context-server/.opencode/commands/apex-boot.md": "bfa389fa91bac8ae7322672921ed17a49df84fb0bf500217ae1391ef86db0ee1",
+    "/home/staging/projects/apex-context-server/.opencode/commands/apex-find.md": "368854c7c782da98fec026d57c205bfd630e3b422bc133f4831c034b09450faf",
+    "/home/staging/projects/apex-context-server/.opencode/commands/apex-status.md": "ac113e4dc41279bcd1431ad78dceeb6f2e2820764a4cd6a595384ee1ede6e10f",
+    "/home/staging/projects/apex-context-server/.opencode/commands/apex-where.md": "3a246f7e85c23f520f67ec25ec57cedc33ec99493924fc7fc1fd4ad02ef4d577",
+    "/home/staging/projects/apex-context-server/.opencode/commands/apex-refresh.md": "c517927bc86f8c714f413698cc84dc3b20db1340afd712cb5d5e696debc1b212",
+    "/home/staging/projects/apex-context-server/.opencode/plugins/apex-context-guard.js": "16c6210291f2cf3f525f861f9634df3d20dd66605de54dcf3d8a5ad08ba30412"
+  }
+}

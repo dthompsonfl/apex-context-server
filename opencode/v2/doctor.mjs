@@ -25,9 +25,9 @@ finally {
 } });
 check('TypeScript parser', () => { if (!parserVersion.startsWith('typescript-'))
     throw new Error('Install root dependencies'); return parserVersion; });
-check('OpenCode host', () => { const v = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim(); if (v !== '2.5.0')
-    throw new Error(`Found ${v}; target is 2.5.0`); return v; });
-check('OpenCode SDK resolvable', () => require.resolve('@opencode/plugin'));
+check('OpenCode host', () => { const raw = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim(); const v = raw.replace(/^opencode\s+/i, '').replace(/^v/i, ''); if (!['2.4.6', '2.5.0'].includes(v))
+    throw new Error(`Found ${raw}; verified targets are 2.4.6 and 2.5.0`); return raw; });
+check('OpenCode SDK resolvable', () => import.meta.resolve('@opencode/plugin'));
 check('OpenTUI resolvable', () => require.resolve('@opentui/solid'));
 console.log(JSON.stringify({ ok: checks.every(c => c.ok || !c.required), checks, note: 'Doctor checks prerequisites, not real native tool/TUI behavior.' }, null, 2));
 if (checks.some(c => !c.ok && c.required))

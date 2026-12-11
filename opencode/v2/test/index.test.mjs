@@ -96,6 +96,23 @@ test('ignore policy, symlinks, secret redaction, and no stale ignored source', a
     const after = await i.search({ query: 'visible', mode: 'lexical' });
     assert.equal(after.results.length, 0);
 });
+test('redaction preserves syntax and ordinary identifiers while hiding secrets', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    await f.put('src/mixed.ts', [
+        'type TokenIndex = { tokenIndex: Record<string, number[]> };',
+        'export const tokenIndex: Record<string, number[]> = {};',
+        'export const api_key = "abcdefghijklmnop";',
+        'export function visibleAfterSecret() { return tokenIndex; }',
+    ].join('\n') + '\n');
+    const i = await f.open();
+    const s = await i.refresh();
+    assert.equal(s.parseErrors, 0);
+    const symbol = await i.search({ query: 'visibleAfterSecret', mode: 'symbol' });
+    assert.equal(symbol.results[0]?.path, 'src/mixed.ts');
+    assert.ok(symbol.results.every(x => !x.code.includes('abcdefghijklmnop')));
+    const lexical = await i.search({ query: 'tokenIndex', mode: 'lexical' });
+    assert.ok(lexical.results.some(x => x.path === 'src/mixed.ts'), 'ordinary tokenIndex identifier remains indexed');
+});
 test('writer lock and workspace isolation', async (t) => {
     const f = await fixture(t);
     await f.put('x.ts', 'export function onlyHere() {}');

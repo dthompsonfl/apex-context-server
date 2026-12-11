@@ -278,10 +278,11 @@ export class ApexIndex {
             db.prepare('INSERT INTO files VALUES(?,?,?,?,?,?)').run(rel, source.hash, source.bytes, source.lines, parsed.parser, parsed.parseErrors);
             const chunk = db.prepare('INSERT INTO chunks VALUES(?,?,?,?,?,?,?,?,?)'), fts = db.prepare('INSERT INTO lexical VALUES(?,?,?,?)'), symbol = db.prepare('INSERT INTO symbols VALUES(?,?,?,?,?,?)'), imp = db.prepare('INSERT OR IGNORE INTO imports VALUES(?,?,?)');
             for (const c of parsed.chunks) {
-                const id = sha(`${rel}\0${c.start}\0${c.end}\0${c.code}`);
-                const key = sha(sourceInput({ ...c, path: rel }));
-                chunk.run(id, rel, c.start, c.end, c.symbol, c.kind, c.code, Number(c.truncated), key);
-                fts.run(id, tokens(rel).join(' '), tokens(c.symbol).join(' '), tokens(c.code).join(' '));
+                const code = redact(c.code);
+                const id = sha(`${rel}\0${c.start}\0${c.end}\0${code}`);
+                const key = sha(sourceInput({ ...c, code, path: rel }));
+                chunk.run(id, rel, c.start, c.end, c.symbol, c.kind, code, Number(c.truncated), key);
+                fts.run(id, tokens(rel).join(' '), tokens(c.symbol).join(' '), tokens(code).join(' '));
             }
             for (const s of parsed.symbols)
                 symbol.run(rel, s.name, s.qualified, s.kind, s.start, s.end);
@@ -359,7 +360,7 @@ export class ApexIndex {
             addBudget(source.bytes, source.lines);
             if (old.get(rel)?.hash !== source.hash) {
                 invalidateSemantic();
-                const parsed = parse(rel, source.text);
+                const parsed = parse(rel, source.raw);
                 const oldChunks = db.prepare('SELECT count(*) n FROM chunks WHERE path=?').get(rel).n;
                 if (chunkCount - oldChunks + parsed.chunks.length > LIMITS.chunks)
                     throw new Error('Chunk budget exceeded; index is partial');

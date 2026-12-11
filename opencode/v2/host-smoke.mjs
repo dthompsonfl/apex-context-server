@@ -25,7 +25,8 @@ try {
     const env = { ...inherited, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(temp, 'xdg-config'), XDG_DATA_HOME: path.join(temp, 'xdg-data'), XDG_CACHE_HOME: path.join(temp, 'xdg-cache'), OPENCODE_CONFIG_DIR: global, OPENCODE_CONFIG: path.join(workspace, 'opencode.json'), OPENCODE_DISABLE_AUTOUPDATE: 'true', APEX_V2_AUTO: '0', CI: 'true', NO_COLOR: '1', TERM: 'dumb' };
     await run('git', ['init', '-q'], env, 10000);
     const version = (await run(cli, ['--version'], env, 10000)).stdout.trim();
-    assert.equal(version, '2.5.0', 'Pinned host smoke requires OpenCode 2.5.0');
+    const normalizedVersion = version.replace(/^opencode\s+/i, '').replace(/^v/i, '');
+    assert.ok(['2.4.6', '2.5.0'].includes(normalizedVersion), `Host smoke requires a verified OpenCode host (2.4.6 or 2.5.0), found ${version}`);
     server = createServer(async (req, res) => {
         try {
             if (req.method === 'GET' && req.url?.endsWith('/models')) {

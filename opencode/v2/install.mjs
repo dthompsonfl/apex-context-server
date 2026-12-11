@@ -18,6 +18,7 @@ catch {
 }
 const manifestName = '.apex-v2-install.json', lockName = '.apex-v2-install.lock';
 const maxBytes = 1024 * 1024;
+const supportedHosts = ['2.4.6', '2.5.0'];
 const own = info => typeof process.getuid !== 'function' || info.uid === process.getuid();
 const exists = async (p) => { try {
     return await lstat(p);
@@ -74,7 +75,10 @@ finally {
     await unlink(temp).catch(e => { if (e.code !== 'ENOENT')
         throw e; });
 } }
-export function planInsertion(raw, plugin) {
+export function planInsertion(raw, entry) {
+    const plugin = typeof entry === 'string' ? entry : entry?.package;
+    if (typeof plugin !== 'string' || !plugin)
+        throw new Error('Invalid plugin entry');
     const text = raw ?? '{}\n';
     const parsed = ts.parseConfigFileTextToJson('opencode.jsonc', text);
     const ast = ts.parseJsonText('opencode.jsonc', text);
@@ -93,10 +97,10 @@ export function planInsertion(raw, plugin) {
         if (entries.some(x => (typeof x === 'string' ? x : x.package) === plugin))
             return { unmanaged: true };
         const last = array.elements.at(-1), offset = last ? last.end : array.end - 1;
-        return { offset, insert: (last ? ',\n    ' : '\n    ') + JSON.stringify(plugin) + (last ? '' : '\n  ') };
+        return { offset, insert: (last ? ',\n    ' : '\n    ') + JSON.stringify(entry) + (last ? '' : '\n  ') };
     }
     const last = object.properties.at(-1), offset = last ? last.end : object.end - 1;
-    return { offset, insert: (last ? ',\n  ' : '\n  ') + `"plugins": [${JSON.stringify(plugin)}]` + (last ? '' : '\n') };
+    return { offset, insert: (last ? ',\n  ' : '\n  ') + `"plugins": [${JSON.stringify(entry)}]` + (last ? '' : '\n') };
 }
 function validateRecord(record, plugin, filename) {
     if (!record || record.version !== 1 || record.plugin !== plugin || record.filename !== filename || typeof record.offset !== 'number' || record.offset < 0 || !Number.isInteger(record.offset) || typeof record.insert !== 'string' || record.insert.length > 8192 || typeof record.afterHash !== 'string' || !/^([a-f0-9]{64})$/.test(record.afterHash) || record.beforeHash !== null && !/^[a-f0-9]{64}$/.test(record.beforeHash))
@@ -105,13 +109,16 @@ function validateRecord(record, plugin, filename) {
 export async function manage({ directory, plugin, command = 'install', dryRun = false, filename }) {
     if (!['install', 'uninstall'].includes(command))
         throw new Error('Unknown installation command');
+    const spec = typeof plugin === 'string' ? plugin : plugin?.package;
+    if (typeof spec !== 'string' || !spec)
+        throw new Error('Invalid plugin entry');
     directory = path.resolve(directory);
     const dirInfo = await exists(directory);
     if (!dirInfo) {
         if (command === 'uninstall')
             return { state: 'not-installed', directory };
         if (dryRun)
-            return { state: 'would-create-directory', directory, plugin };
+            return { state: 'would-create-directory', directory, plugin: spec };
         await mkdir(directory, { recursive: true, mode: 0o700 });
     }
     const stat = await lstat(directory);
@@ -136,14 +143,14 @@ export async function manage({ directory, plugin, command = 'install', dryRun = 
         throw new Error('Invalid manifest filename');
     const file = path.join(directory, filename);
     if (record)
-        validateRecord(record, plugin, filename);
+        validateRecord(record, spec, filename);
     const current = await readSafe(file);
     const currentHash = current?.hash ?? null;
     let state, action;
     if (command === 'install') {
         if (record) {
             if (currentHash === record.afterHash)
-                return { state: 'already-installed', file, plugin };
+                return { state: 'already-installed', file, plugin: spec };
             if (currentHash !== record.beforeHash)
                 throw new Error('Config was edited after Apex installation; resolve manually without overwriting changes');
             const base = current?.text ?? '{}\n';
@@ -156,18 +163,18 @@ export async function manage({ directory, plugin, command = 'install', dryRun = 
         else {
             const plan = planInsertion(current?.text ?? null, plugin);
             if (plan.unmanaged)
-                return { state: 'already-present-unmanaged', file, plugin };
+                return { state: 'already-present-unmanaged', file, plugin: spec };
             const base = current?.text ?? '{}\n', next = base.slice(0, plan.offset) + plan.insert + base.slice(plan.offset);
             const verified = ts.parseConfigFileTextToJson(filename, next);
-            if (verified.error || !verified.config.plugins.includes(plugin))
+            if (verified.error || !verified.config.plugins.some(x => (typeof x === 'string' ? x : x?.package) === spec))
                 throw new Error('Resulting configuration is invalid');
             state = 'installed';
-            action = { record: { version: 1, filename, plugin, beforeHash: currentHash, afterHash: sha(next), offset: plan.offset, insert: plan.insert }, next };
+            action = { record: { version: 1, filename, plugin: spec, beforeHash: currentHash, afterHash: sha(next), offset: plan.offset, insert: plan.insert }, next };
         }
     }
     else {
         if (!record)
-            return { state: 'not-owned', file, plugin };
+            return { state: 'not-owned', file, plugin: spec };
         if (currentHash === record.beforeHash)
             state = 'recovered-uninstall';
         else if (currentHash !== record.afterHash)
@@ -226,13 +233,21 @@ export async function manage({ directory, plugin, command = 'install', dryRun = 
 }
 async function main() {
     const argv = process.argv.slice(2), command = argv.shift() ?? 'install';
-    let directory = process.cwd(), filename, dryRun = false, unverified = false, scope = false;
+    let directory = process.cwd(), filename, dryRun = false, unverified = false, scope = false, pluginOptions;
     while (argv.length) {
         const arg = argv.shift();
         if (arg === '--dry-run')
             dryRun = true;
         else if (arg === '--allow-unverified-host')
             unverified = true;
+        else if (arg === '--options') {
+            const value = argv.shift();
+            if (!value)
+                throw new Error('--options requires a JSON object');
+            pluginOptions = JSON.parse(value);
+            if (!pluginOptions || typeof pluginOptions !== 'object' || Array.isArray(pluginOptions))
+                throw new Error('--options must be a JSON object');
+        }
         else if (arg === '--project') {
             if (scope)
                 throw new Error('Choose only one scope');
@@ -257,12 +272,14 @@ async function main() {
             throw new Error(`Unknown option ${arg}`);
     }
     if (command === 'install' && !dryRun) {
-        const version = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim();
-        if (version !== '2.5.0' && !unverified)
-            throw new Error(`OpenCode ${version} is not the pinned 2.5.0 target. Validate the host first or explicitly use --allow-unverified-host.`);
+        const rawVersion = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim();
+        const version = rawVersion.replace(/^opencode\s+/i, '').replace(/^v/i, '');
+        if (!supportedHosts.includes(version) && !unverified)
+            throw new Error(`OpenCode ${rawVersion} is not a verified target (${supportedHosts.join(' or ')}). Validate the host first or explicitly use --allow-unverified-host.`);
     }
     const plugin = await realpath(fileURLToPath(new URL('.', import.meta.url)));
-    console.log(JSON.stringify(await manage({ directory, plugin, command, dryRun, filename }), null, 2));
+    const entry = pluginOptions === undefined ? plugin : { package: plugin, options: pluginOptions };
+    console.log(JSON.stringify(await manage({ directory, plugin: entry, command, dryRun, filename }), null, 2));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
     main().catch(e => { console.error(String(e.message ?? e)); process.exitCode = 1; });

@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "apex-context": {
+      "type": "local",
+      "command": [
+        "/home/staging/.nvm/versions/node/v24.21.0/bin/node",
+        "/home/staging/projects/apex-context-server/.opencode/apex-context-server/dist/index.js"
+      ],
+      "enabled": true,
+      "timeout": 30000
+    }
+  },
+  "plugins": [{"package":"/home/staging/projects/apex-context-server/opencode/v2","options":{"env":{"APEX_V2_EMBED_MODEL":"qwen3-embedding:0.6b","APEX_V2_EMBED_REVISION":"ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d","APEX_V2_EMBED_DIM":"1024","APEX_V2_EMBED_URL":"http://127.0.0.1:11434/api/embed","APEX_V2_EMBED_API":"ollama"}}}]
+}
