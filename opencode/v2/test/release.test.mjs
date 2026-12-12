@@ -67,7 +67,17 @@ test('embedded script source coordinates and declaration fallback are explicit',
     const prisma = parse('schema.prisma', 'model Customer {\n id Int @id\n}\n');
     assert.equal(prisma.parser, 'declaration-heuristic');
     assert.equal(prisma.symbols[0].name, 'Customer');
-    assert.equal(parse('readme.md', '# hello').parser, 'text-fallback');
+    assert.equal(parse('readme.md', '# hello').parser, 'markdown-section');
+});
+test('markdown sections become chunk boundaries without splitting fenced code', () => {
+    const markdown = ['# Top', 'intro', '## Install', 'step one', '```sh', '# not a heading', '```', '## Usage', 'use it'].join('\n');
+    const parsed = parse('README.md', markdown);
+    const starts = parsed.chunks.map(chunk => chunk.start);
+    assert.ok(starts.includes(1), JSON.stringify(starts));
+    assert.ok(starts.includes(3), JSON.stringify(starts));
+    assert.ok(starts.includes(8), JSON.stringify(starts));
+    assert.ok(!starts.includes(6), JSON.stringify(starts));
+    assert.equal(parsed.parser, 'markdown-section');
 });
 test('nested watcher incremental journal, pause/resume and rebuild controls', async (t) => {
     const f = await repo(t, { APEX_V2_AUTO: '1', APEX_V2_POLL_MS: '120000', APEX_V2_SEMANTIC: '0' });

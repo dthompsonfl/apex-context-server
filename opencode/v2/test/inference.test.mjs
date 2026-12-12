@@ -71,6 +71,22 @@ test('Ollama request bodies carry num_gpu, keep_alive and omit options in auto m
     assert.deepEqual(fake.calls[2].body.options, { num_gpu: 0 });
 });
 
+test('TEI embeddings use the inputs shape and accept array or wrapped responses', async (t) => {
+    let wrapped = false;
+    const fake = await fakeServer(t, (_req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(wrapped ? { embeddings: [[1, 0], [0, 1]] } : [[1, 0], [0, 1]]));
+    });
+    const cfg = configFromEnv({ ...base, APEX_V2_EMBED_API: 'tei', APEX_V2_EMBED_URL: `${fake.url}/embed` }).embed;
+    const vectors = await embed(cfg, ['alpha', 'beta']);
+    assert.deepEqual(fake.calls[0].body, { inputs: ['alpha', 'beta'] });
+    assert.equal(vectors[0].readFloatLE(0), 1);
+    assert.equal(vectors[1].readFloatLE(4), 1);
+    wrapped = true;
+    const second = await embed(cfg, ['alpha', 'beta']);
+    assert.equal(second.length, 2);
+});
+
 test('a 5xx GPU failure retries exactly once on CPU and reports the fallback', async (t) => {
     const fake = await fakeServer(t, (_req, res, _body, n) => n === 1 ? (res.statusCode = 503, res.end('{}')) : embedReply(res));
     const events = [];

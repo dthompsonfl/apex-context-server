@@ -28,6 +28,7 @@ type Settings = {
     auto: boolean;
     pollMs: number;
     semantic: boolean;
+    ann: boolean;
     excludes: string[];
     cache: {
         keep: number;
@@ -196,7 +197,7 @@ const normalizeEmbedUrl = (value: string, api: string) => {
     try {
         const url = new URL(value);
         if (url.pathname === '/' || url.pathname === '') {
-            url.pathname = api === 'openai' ? '/v1/embeddings' : '/api/embed';
+            url.pathname = api === 'openai' ? '/v1/embeddings' : api === 'tei' ? '/embed' : '/api/embed';
             return url.toString();
         }
     }
@@ -300,6 +301,7 @@ export default Plugin.define({
                 { id: 'auto', title: 'Automatic indexing (watcher + polling)', description: 'On: Apex notices file changes and keeps the index fresh by itself. Off: the index only updates when you run Refresh. Turn off only if you want to control indexing manually.', kind: 'boolean', current: () => booleanText(s.auto) },
                 { id: 'poll', title: 'Full rescan interval (ms)', description: 'How often Apex rechecks every file even without a change event, in milliseconds (1000-120000). Lower means fresher results but more disk work; higher is lighter on very large repos.', kind: 'number', current: () => String(s.pollMs), validate: positiveInt(1000, 120000) },
                 { id: 'semantic', title: 'Compiler relationship graph', description: 'On: Apex uses the TypeScript compiler to follow real imports, calls and references, which powers trace/impact modes. Off: keeps fast text search only and saves memory on huge repos.', kind: 'boolean', current: () => booleanText(s.semantic) },
+                { id: 'ann', title: 'ANN vector index', description: 'On: dense search probes the nearest vector clusters instead of scanning every sketch, with exact rescoring of candidates and a full-scan fallback. Off: always scans all sketches exactly.', kind: 'boolean', current: () => booleanText(s.ann) },
                 { id: 'excludes', title: 'Excluded folders and files', description: 'Comma-separated paths relative to the repo root, such as vendor, generated, fixtures. Anything here is never indexed or searched. Use this to skip large or irrelevant folders.', kind: 'list', current: () => s.excludes.join(', ') },
                 { id: 'cache-keep', title: 'Workspace indexes to keep', description: 'How many recent workspace indexes stay on disk (1-64). Older, unused indexes are pruned automatically so the cache never grows without bound. Sessions that are running are always kept.', kind: 'number', current: () => String(s.cache.keep), validate: positiveInt(1, 64) },
                 { id: 'cache-max-age', title: 'Maximum index age (days)', description: 'Workspace indexes unused for this many days are pruned (1-365), even within the keep count. They rebuild automatically the next time the workspace is opened.', kind: 'number', current: () => String(s.cache.maxAgeDays), validate: positiveInt(1, 365) },
@@ -307,9 +309,9 @@ export default Plugin.define({
                 { id: 'embed-model', title: 'Embedding model', description: 'Which embedding model to use for semantic (meaning-based) search. Choose from the models discovered at the server address. Leave empty to disable semantic search.', kind: 'text', current: () => embed('model') },
                 { id: 'embed-revision', title: 'Embedding model revision', description: 'A stable identifier for the exact model weights (for example a version tag or commit hash). Required when a model is set; changing it forces vectors to be rebuilt.', kind: 'text', current: () => embed('revision') },
                 { id: 'embed-dim', title: 'Embedding vector size', description: 'The number of numbers the model outputs per chunk (1-4096). Use "Detect automatically" after choosing a model; a wrong value makes vectors unusable.', kind: 'number', current: () => embed('dimension'), validate: value => value ? positiveInt(1, 4096)(value) : null },
-                { id: 'embed-api', title: 'Embedding API format', description: 'The protocol your server speaks: Ollama (default, /api/embed) or OpenAI-compatible (/v1/embeddings). Pick the one that matches your server; the URL path is updated to match.', kind: 'boolean', current: () => embed('api') === 'openai' ? 'openai' : 'ollama' },
+                { id: 'embed-api', title: 'Embedding API format', description: 'The protocol your server speaks: Ollama (/api/embed), OpenAI-compatible (/v1/embeddings) or TEI (/embed). Pick the one that matches your server; the URL path is updated to match.', kind: 'boolean', current: () => ['openai', 'tei'].includes(embed('api')) ? embed('api') : 'ollama' },
                 { id: 'embed-batch', title: 'Embedding batch size', description: 'How many chunks are sent to the model at once (1-128). Larger is faster but uses more memory; lower it if your server runs out of memory.', kind: 'number', current: () => embed('batch'), validate: value => value ? positiveInt(1, 128)(value) : null },
-                { id: 'embed-max-vectors', title: 'Maximum stored vectors', description: 'Upper bound on vectors kept for this workspace (1-50000). Dense search turns off when the codebase exceeds it; lexical search still works. A fixed 64 MiB total cap also applies.', kind: 'number', current: () => embed('maxVectors'), validate: value => value ? positiveInt(1, 50000)(value) : null },
+                { id: 'embed-max-vectors', title: 'Maximum stored vectors', description: 'Upper bound on vectors kept for this workspace (1-200000). Dense search turns off when the codebase exceeds it; lexical search still works. Query memory stays bounded through an int8 prefilter.', kind: 'number', current: () => embed('maxVectors'), validate: value => value ? positiveInt(1, 200000)(value) : null },
                 { id: 'embed-doc-prefix', title: 'Document prefix', description: 'Text the model wants before indexed code (some models require it, most do not). Leave blank unless the model card says otherwise.', kind: 'text', current: () => embed('docPrefix') },
                 { id: 'embed-query-prefix', title: 'Query prefix', description: 'Text the model wants before your search query. Leave blank unless the model card says otherwise.', kind: 'text', current: () => embed('queryPrefix') },
                 { id: 'rerank-url', title: 'Reranker server address', description: 'Optional. A local server that reorders search results for better relevance. Leave blank to skip reranking. Only this machine (loopback) is allowed. Setting it also asks for a model.', kind: 'text', current: () => rerank('url'), validate: loopback },
@@ -354,7 +356,7 @@ export default Plugin.define({
             const companion: Record<string, string | number> = {};
             if (field.kind === 'boolean') {
                 const picked = await context.ui.dialog.select({ title: field.title, options: field.id === 'embed-api'
-                        ? [{ title: 'Ollama (/api/embed)', value: 'ollama' }, { title: 'OpenAI-compatible (/v1/embeddings)', value: 'openai' }]
+                        ? [{ title: 'Ollama (/api/embed)', value: 'ollama' }, { title: 'OpenAI-compatible (/v1/embeddings)', value: 'openai' }, { title: 'TEI (/embed)', value: 'tei' }]
                         : [{ title: 'On', value: 'on' }, { title: 'Off', value: 'off' }] });
                 value = picked;
             }
@@ -440,6 +442,9 @@ export default Plugin.define({
                 case 'semantic':
                     patch.APEX_V2_SEMANTIC = value === 'on' ? '1' : '0';
                     break;
+                case 'ann':
+                    patch.APEX_V2_ANN = value === 'on' ? '1' : '0';
+                    break;
                 case 'poll':
                     patch.APEX_V2_POLL_MS = num(value);
                     break;
@@ -470,8 +475,8 @@ export default Plugin.define({
                     const currentUrl = embed('url');
                     try {
                         const url = new URL(currentUrl);
-                        if (url.pathname === '/api/embed' || url.pathname === '/v1/embeddings') {
-                            url.pathname = value === 'openai' ? '/v1/embeddings' : '/api/embed';
+                        if (url.pathname === '/api/embed' || url.pathname === '/v1/embeddings' || url.pathname === '/embed') {
+                            url.pathname = value === 'openai' ? '/v1/embeddings' : value === 'tei' ? '/embed' : '/api/embed';
                             patch.APEX_V2_EMBED_URL = url.toString();
                         }
                     }

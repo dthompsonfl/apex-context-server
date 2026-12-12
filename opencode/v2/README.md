@@ -76,6 +76,8 @@ Restart the host for environment/model configuration changes made outside the TU
 
 Agent tools: `apex_search`, `apex_symbol`, `apex_trace`, `apex_impact`, `apex_context`, `apex_map`, `apex_outline`, `apex_refactor`. The plugin also appends a short routing instruction to each primary session request so agents prefer these tools over broad raw search; tool choice remains the agent's decision. The search interface accepts `query`, `mode`, `prefix` (repo-relative file or directory), `limit` (1–20), `maxChars` (1500–40000, default 24000) and `depth` (1–3, multi-hop graph expansion). Modes: `auto`, `symbol`, `literal`, `lexical`, `dense`, `hybrid`, `trace`, `impact`, `context`. Query intent is classified deterministically (quoted literals, stack traces, symbols, paths, impact/trace/context language, natural language) and the chosen mode and reason are returned in `notes`. Dense-only reports unavailable rather than substituting lexical. Graph relationships identify source/target lines, direction, hop and whether compiler or syntactic. `apex_outline` returns file or directory structure without full source, and `apex_refactor` returns a read-only rename plan with definitions, grouped references, importers, related tests and risk. Always verify source before editing. Normal read/grep/glob tools remain available.
 
+Structure parsing: TS/JS uses the TypeScript compiler; other languages use tree-sitter when the optional grammar runtime is installed, otherwise the declaration heuristics. A missing grammar reduces symbol structure but never disables search. Dense search uses an IVF candidate index over int8 sketches with exact rescoring and a full-scan fallback; disable it with `APEX_V2_ANN=0`.
+
 ## Standalone engine
 
 Stop the native worker for the same workspace first, because only one writer owns a workspace cache.
@@ -110,17 +112,18 @@ Only `APEX_V2_*` keys are forwarded to the worker; process environment values re
 | `APEX_V2_AUTO` | `1`; `0` disables watcher/polling after initial scan |
 | `APEX_V2_POLL_MS` | 15000, 1000–120000; periodic full reconciliation |
 | `APEX_V2_SEMANTIC` | `1`; `0` disables compiler graph, preserving syntax/lexical retrieval |
+| `APEX_V2_ANN` | `1`; `0` disables the IVF candidate index and always scans int8 sketches |
 | `APEX_V2_EXCLUDE` | Comma-separated relative file/directory prefixes; applies live from the TUI |
 | `APEX_V2_CACHE_KEEP` | 8, range 1–64; recent workspace indexes kept on disk |
 | `APEX_V2_CACHE_MAX_AGE_DAYS` | 30, range 1–365; unused workspace indexes older than this are pruned |
 | `APEX_V2_EMBED_MODEL` | Unset: dense off; exact local model ID |
 | `APEX_V2_EMBED_REVISION` | Required when enabled; immutable weights/revision |
 | `APEX_V2_EMBED_DIM` | Required when enabled; actual dimension 1–4096 |
-| `APEX_V2_EMBED_API` | `ollama` (default) or `openai` |
+| `APEX_V2_EMBED_API` | `ollama` (default), `openai` or `tei` |
 | `APEX_V2_EMBED_URL` | `http://127.0.0.1:11434/api/embed` for Ollama, `/v1/embeddings` for OpenAI-compatible mode |
 | `APEX_V2_DOC_PREFIX`, `APEX_V2_QUERY_PREFIX` | Model-specific retrieval instructions, empty by default |
 | `APEX_V2_BATCH` | 16, range 1–128 |
-| `APEX_V2_MAX_VECTORS` | 10000, range 1–50000, with 64 MiB bound |
+| `APEX_V2_MAX_VECTORS` | 10000, range 1–200000; int8 prefilter plus exact candidate rescore |
 | `APEX_V2_RERANK_URL` | Unset; exact local endpoint receiving `{model,query,documents,top_n}` |
 | `APEX_V2_RERANK_MODEL` | Required when reranking enabled |
 | `APEX_V2_INFER_DEVICE` | `auto`; `gpu` requests full GPU offload and `cpu` forces CPU. Ollama embeddings only; reranking stays server-side |
@@ -165,11 +168,11 @@ For a frozen real corpus, supply a JSON array of `{ "query": "...", "relevant": 
 node opencode/v2/benchmark.mjs /absolute/path/to/project judgments.json > benchmark.json
 ```
 
-The 8-file smoke reports hit@1/5, recall@10, nDCG@10, latency and response bytes. The 500-file fixture stresses scoped ranking and incremental update timing. All metrics are retrieval-only. Use independent held-out tasks and the same model/repository/budget to compare Apex against native tools, Kilo or other retrieval systems. A synthetic pass is not proof of coding-task improvement. The dedicated CI workflow runs engine and host gates on main and PRs; the full root V1 CI remains unchanged.
+The 8-file smoke reports hit@1/5, MRR, recall@10, nDCG@10, latency and response bytes. The 500-file fixture stresses scoped ranking and incremental update timing. All metrics are retrieval-only. Use independent held-out tasks and the same model/repository/budget to compare Apex against native tools, Kilo or other retrieval systems. A synthetic pass is not proof of coding-task improvement. The dedicated CI workflow runs engine and host gates on main and PRs; the full root V1 CI remains unchanged.
 
 ## Cache, resource bounds, recovery
 
-Default private data: `~/.cache/apex-code-intelligence-v2/<sha256(canonical-directory)>/`. Each workspace/worktree owns a distinct store. It contains redacted source-derived data; treat it as sensitive. Directory permissions must be 0700 and owned by the user (POSIX). The V2 DB schema upgrades older preview caches, rebuilding derived records when parser/policy profiles change. It does not migrate V1. Each file is updated atomically; dirty markers are persisted, but startup and periodic full reconciliation remain essential. A paused index still rejects stale snippets. Source and query are bounded; the compiler uses at most 1800 TS/JS source files, 12 MiB, 60k edges and a node-visit budget; if limits are exceeded the status reports bounded/partial and uses syntactic/lexical fallback. Exact dense search is deliberately bounded rather than untested ANN.
+Default private data: `~/.cache/apex-code-intelligence-v2/<sha256(canonical-directory)>/`. Each workspace/worktree owns a distinct store. It contains redacted source-derived data; treat it as sensitive. Directory permissions must be 0700 and owned by the user (POSIX). The V2 DB schema upgrades older preview caches, rebuilding derived records when parser/policy profiles change. It does not migrate V1. Each file is updated atomically; dirty markers are persisted, but startup and periodic full reconciliation remain essential. A paused index still rejects stale snippets. Source and query are bounded; the compiler uses at most 1800 TS/JS source files, 12 MiB, 60k edges and a node-visit budget; if limits are exceeded the status reports bounded/partial and uses syntactic/lexical fallback. Dense search streams int8 sketches and exactly rescores a bounded candidate set rather than relying on an untested ANN.
 
 If a worker was forcibly killed and `writer.lock` remains, stop all owners for that directory and confirm its recorded PID/root is not active. Remove only that lock, then restart/reconcile. Never remove locks by age alone. If corruption occurs, stop the owner and move the matching private cache directory to a private backup; a new index will rebuild. Removing the plugin does not remove the cache. Rebuild is not secure erasure of old SQLite pages.
 

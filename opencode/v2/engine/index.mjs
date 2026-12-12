@@ -7,11 +7,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { sha, LIMITS, safeRead, discover, revision, cleanQuery, redact, validatePrefix, contains } from './policy.mjs';
 import { DEFAULT_CACHE_KEEP, DEFAULT_CACHE_MAX_AGE_DAYS, defaultCacheDir, pruneWorkspaceCaches } from './cache.mjs';
-import { parse, parserVersion, tokens, queryTerms, importBase } from './parser.mjs';
-import { embed, rerank, cosine } from './inference.mjs';
+import { parse, parserVersion, tokens, queryTerms, importBase, prepareLanguages } from './parser.mjs';
+import { embed, rerank, cosine, sketchVector, sketchCosine } from './inference.mjs';
 import { compileRelationships, semanticVersion } from './semantic.mjs';
 import { publicSettings } from './settings.mjs';
-const SCHEMA = 3;
+import { PROJECTION_DIM, decodeCentroids, encodeCentroids, kmeans, nearestCentroid, nearestCentroids, projectSketch } from './ann.mjs';
+const SCHEMA = 4;
+const ANN_MIN_VECTORS = 256, ANN_SAMPLE = 4000, ANN_MAX_CLUSTERS = 64;
 const MODES = new Set(['auto', 'lexical', 'dense', 'hybrid', 'symbol', 'trace', 'impact', 'context', 'literal']);
 const weights = { literal: { literal: 1 }, symbol: { exact: 3 }, trace: { exact: 2, lexical: 1, graph: 3 }, impact: { exact: 2, lexical: 1, graph: 3 }, lexical: { exact: 2, lexical: 1 }, dense: { dense: 1 }, hybrid: { exact: 2, lexical: 1, dense: 1, graph: .7 }, context: { exact: 2, lexical: 1, dense: 1, graph: 1.3 } };
 const PATH_QUERY = /^(?:\.{0,2}\/)?(?:[\w@.-]+\/)+[\w@.-]+$|^[\w@./-]+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|py|go|rs|java|kt|sql|prisma|graphql|vue|svelte|astro)$/i;
@@ -52,13 +54,16 @@ catch (e) {
 } }
 function init(db) {
     const v = db.prepare('PRAGMA user_version').get().user_version;
-    if (v !== 0 && v !== 1 && v !== 2 && v !== SCHEMA)
+    // 0 is fresh; 1-3 are earlier derived-index formats that are safely rebuilt.
+    if (v !== 0 && v !== SCHEMA && !(v >= 1 && v < SCHEMA))
         throw new Error('Unsupported Apex V2 database version');
     // Derived FTS tables from older formats are dropped, not migrated: the FTS rowid
     // now mirrors the owning chunk rowid, and the tokenizer may have changed. The
     // parseProfile check in the constructor clears file records and forces a rebuild.
-    if (v !== 0 && v !== SCHEMA)
-        db.exec('DROP TABLE IF EXISTS lexical');
+    if (v !== 0 && v !== SCHEMA) {
+        // Derived search structures are rebuilt, never migrated across formats.
+        db.exec('DROP TABLE IF EXISTS lexical;DROP TABLE IF EXISTS embeddings');
+    }
     db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000;
   CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,hash TEXT NOT NULL,bytes INTEGER NOT NULL,lines INTEGER NOT NULL,parser TEXT NOT NULL,errors INTEGER NOT NULL);
@@ -73,7 +78,10 @@ function init(db) {
   CREATE TABLE IF NOT EXISTS edges(source TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,source_line INTEGER NOT NULL,target TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,target_line INTEGER NOT NULL,symbol TEXT NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(source,source_line,target,target_line,symbol,kind));
   CREATE INDEX IF NOT EXISTS edge_target ON edges(target,target_line);
   CREATE TABLE IF NOT EXISTS dirty(path TEXT PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS embeddings(profile TEXT NOT NULL,key TEXT NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(profile,key));
+  CREATE TABLE IF NOT EXISTS embeddings(profile TEXT NOT NULL,key TEXT NOT NULL,vector BLOB NOT NULL,sketch BLOB NOT NULL,PRIMARY KEY(profile,key));
+  CREATE TABLE IF NOT EXISTS vector_centroids(profile TEXT NOT NULL,id INTEGER NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(profile,id));
+  CREATE TABLE IF NOT EXISTS vector_clusters(profile TEXT NOT NULL,key TEXT NOT NULL,cluster INTEGER NOT NULL,PRIMARY KEY(profile,key));
+  CREATE INDEX IF NOT EXISTS cluster_lookup ON vector_clusters(profile,cluster);
   CREATE VIRTUAL TABLE IF NOT EXISTS lexical USING fts5(id UNINDEXED, paths, names, body, tokenize='porter unicode61');
   PRAGMA user_version=${SCHEMA};`);
 }
@@ -81,7 +89,6 @@ function summarizeError(e) { return redact(String(e?.message ?? e)).slice(0, 250
 function checkAbort(signal) { signal?.throwIfAborted(); }
 function sourceInput(c) { return `${c.path}\n${c.symbol || ''}\n${c.code}`; }
 function matchExpr(query) { return queryTerms(query).map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR '); }
-const maxVectorsBytes = 64 * 1024 * 1024;
 async function privateDir(base) { await mkdir(base, { recursive: true, mode: 0o700 }); const info = await lstat(base); if (!info.isDirectory() || info.isSymbolicLink() || await realpath(base) !== base)
     throw new Error('Index directory must be canonical'); if (process.platform !== 'win32' && (info.mode & 0o077))
     throw new Error('Index directory must be private (0700)'); if (typeof process.getuid === 'function' && info.uid !== process.getuid())
@@ -216,11 +223,17 @@ export class ApexIndex {
         const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes, lexical: 'porter' }));
         const previous = db.prepare("SELECT value FROM meta WHERE key='parseProfile'").get()?.value;
         if (previous !== profile)
-            transaction(db, () => { db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM embeddings;DELETE FROM dirty;DELETE FROM edges'); db.prepare("INSERT OR REPLACE INTO meta VALUES('parseProfile',?)").run(profile); db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); });
-        if (config.embed)
+            transaction(db, () => { db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids;DELETE FROM dirty;DELETE FROM edges'); db.prepare("INSERT OR REPLACE INTO meta VALUES('parseProfile',?)").run(profile); db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
+        if (config.embed) {
             db.prepare('DELETE FROM embeddings WHERE profile<>?').run(config.embed.profile);
-        else
-            db.exec('DELETE FROM embeddings');
+            db.prepare('DELETE FROM vector_clusters WHERE profile<>?').run(config.embed.profile);
+            db.prepare('DELETE FROM vector_centroids WHERE profile<>?').run(config.embed.profile);
+            db.prepare("DELETE FROM meta WHERE key='annReady' AND value NOT LIKE ?").run(`%${config.embed.profile}%`);
+        }
+        else {
+            db.exec('DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids');
+            db.prepare("DELETE FROM meta WHERE key='annReady'").run();
+        }
         const sem = sha(JSON.stringify({ semanticVersion, enabled: config.semantic }));
         if (db.prepare("SELECT value FROM meta WHERE key='semanticProfile'").get()?.value !== sem) {
             transaction(db, () => { db.exec('DELETE FROM edges'); db.prepare("INSERT OR REPLACE INTO meta VALUES('semanticProfile',?)").run(sem); db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); });
@@ -244,8 +257,10 @@ export class ApexIndex {
             // profiles are preserved so a poll-interval edit does not re-embed.
             if (config.embed)
                 this.db.prepare('DELETE FROM embeddings WHERE profile<>?').run(config.embed.profile);
-            else
-                this.db.exec('DELETE FROM embeddings');
+            else {
+                this.db.exec('DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids');
+                this.db.prepare("DELETE FROM meta WHERE key='annReady'").run();
+            }
             const sem = sha(JSON.stringify({ semanticVersion, enabled: config.semantic }));
             if (this.db.prepare("SELECT value FROM meta WHERE key='semanticProfile'").get()?.value !== sem) {
                 transaction(this.db, () => { this.db.exec('DELETE FROM edges'); this.db.prepare("INSERT OR REPLACE INTO meta VALUES('semanticProfile',?)").run(sem); this.db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); });
@@ -388,7 +403,7 @@ export class ApexIndex {
                 throw new Error('Wait for active searches before rebuilding');
             }
             this.generation++;
-            transaction(this.db, () => { this.db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM edges;DELETE FROM dirty;DELETE FROM embeddings'); this.db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); });
+            transaction(this.db, () => { this.db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM edges;DELETE FROM dirty;DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids'); this.db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
             this.counts();
             this.paused = false;
             this.publish({ phase: 'starting', paused: false, semantic: this.config.semantic ? 'pending' : 'disabled', semanticReason: null, embedding: this.config.embed ? 'pending' : 'disabled', updatedAt: null, lastFullAt: null });
@@ -429,6 +444,9 @@ export class ApexIndex {
         const files = await discover(this.root, this.config.excludes, signal);
         if (files.length > this.config.limits.files)
             throw new Error('File budget exceeded; narrow exclusions');
+        // Optional grammar loading: failures leave the extension on the
+        // synchronous heuristic fallback and never fail the refresh.
+        await prepareLanguages(files, signal);
         const old = new Map(db.prepare('SELECT * FROM files').all().map(f => [f.path, f]));
         const present = new Set(files);
         let bytes = 0, lines = 0, processed = 0, changed = 0, deleted = 0, skipped = 0, chunkCount = this.s.chunks, semanticInvalid = false;
@@ -545,6 +563,7 @@ export class ApexIndex {
         if (this.config.embed) {
             try {
                 await this.fillVectors(signal);
+                await this.ensureAnn(signal);
             }
             catch (e) {
                 checkAbort(signal);
@@ -562,13 +581,14 @@ export class ApexIndex {
         this.publish({ phase: 'embedding', embedding: 'building' });
         // Only live keys are retained. Reuse vectors for unchanged chunks inside this worktree.
         db.prepare('DELETE FROM embeddings WHERE profile=? AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.embed_key=embeddings.key)').run(cfg.profile);
-        if (this.s.chunks > cfg.maxVectors || this.s.chunks * cfg.dimension * 4 > maxVectorsBytes) {
+        db.prepare('DELETE FROM vector_clusters WHERE profile=? AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.embed_key=vector_clusters.key)').run(cfg.profile);
+        if (this.s.chunks > cfg.maxVectors) {
             // Dense retrieval is unavailable at this corpus size; say so instead of pretending vectors are ready.
             this.publish({ embedding: 'over-budget', phase: 'ready' });
             return;
         }
         const select = db.prepare('SELECT c.* FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.profile=? AND e.key=c.embed_key) GROUP BY c.embed_key LIMIT ?');
-        const insert = db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?,?)');
+        const insert = db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?,?,?)');
         while (true) {
             checkAbort(signal);
             const batch = select.all(cfg.profile, cfg.batch);
@@ -576,7 +596,7 @@ export class ApexIndex {
                 break;
             const vectors = await embed(cfg, batch.map(c => cfg.docPrefix + sourceInput(c)), signal, event => this.publish({ embeddingDevice: event.device }));
             checkAbort(signal);
-            transaction(db, () => batch.forEach((c, i) => insert.run(cfg.profile, c.embed_key, vectors[i])));
+            transaction(db, () => batch.forEach((c, i) => insert.run(cfg.profile, c.embed_key, vectors[i], sketchVector(vectors[i]))));
             this.counts();
             this.publish();
             await yieldLoop();
@@ -696,29 +716,173 @@ export class ApexIndex {
         return []; return this.db.prepare(`SELECT lexical.id FROM lexical JOIN chunks c ON c.rowid=lexical.rowid WHERE lexical MATCH ? AND (? IS NULL OR c.path=? OR substr(c.path,1,length(?)+1)=?||'/') ORDER BY bm25(lexical,0,3,5,1),lexical.id LIMIT ?`).all(expr, prefix, prefix, prefix, prefix, limit).map(r => r.id); }
     literal(query, limit, prefix = null) { const q = query.replace(/^(["'])(.*)\1$/, '$2'); if (!q)
         return []; return this.db.prepare(`SELECT id FROM chunks WHERE instr(code,?)>0 AND (? IS NULL OR path=? OR substr(path,1,length(?)+1)=?||'/') ORDER BY path,start,id LIMIT ?`).all(q, prefix, prefix, prefix, prefix, limit).map(r => r.id); }
+    annCentroids(profile) {
+        const row = this.db.prepare('SELECT vector FROM vector_centroids WHERE profile=? AND id=0').get(profile);
+        return row ? decodeCentroids(row.vector) : [];
+    }
+    async ensureAnn(signal) {
+        const cfg = this.config.embed;
+        if (!cfg || !this.config.ann)
+            return;
+        const db = this.db;
+        db.prepare('DELETE FROM vector_clusters WHERE profile=? AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.profile=vector_clusters.profile AND e.key=vector_clusters.key)').run(cfg.profile);
+        const total = db.prepare('SELECT count(*) n FROM embeddings WHERE profile=?').get(cfg.profile).n;
+        if (total < ANN_MIN_VECTORS)
+            return;
+        let meta = null;
+        try {
+            const raw = db.prepare("SELECT value FROM meta WHERE key='annReady'").get()?.value;
+            meta = raw ? JSON.parse(raw) : null;
+        }
+        catch { /* a corrupt marker simply forces a rebuild */ }
+        const centroids = db.prepare('SELECT count(*) n FROM vector_centroids WHERE profile=?').get(cfg.profile).n;
+        const clusters = db.prepare('SELECT count(*) n FROM vector_clusters WHERE profile=?').get(cfg.profile).n;
+        const valid = meta && meta.profile === cfg.profile && meta.dimension === cfg.dimension && meta.projection === PROJECTION_DIM;
+        if (!centroids || !valid || total > meta.count * 1.5 || total < meta.count * 0.6)
+            await this.rebuildAnn(cfg, total, signal);
+        else if (clusters !== total)
+            await this.assignAnn(cfg, signal);
+    }
+    async rebuildAnn(cfg, total, signal) {
+        const db = this.db, stride = Math.max(1, Math.floor(total / ANN_SAMPLE));
+        const sample = db.prepare('SELECT sketch FROM embeddings WHERE profile=? AND rowid % ? = 0 LIMIT ?').all(cfg.profile, stride, ANN_SAMPLE);
+        const points = sample.map(row => projectSketch(row.sketch, cfg.dimension));
+        if (!points.length)
+            return;
+        const k = Math.max(1, Math.min(ANN_MAX_CLUSTERS, Math.round(Math.sqrt(points.length))));
+        const centroids = kmeans(points, k, 6);
+        transaction(db, () => {
+            db.prepare('DELETE FROM vector_clusters WHERE profile=?').run(cfg.profile);
+            db.prepare('DELETE FROM vector_centroids WHERE profile=?').run(cfg.profile);
+            db.prepare('INSERT INTO vector_centroids VALUES(?,0,?)').run(cfg.profile, encodeCentroids(centroids));
+        });
+        await this.assignAnn(cfg, signal);
+        db.prepare("INSERT OR REPLACE INTO meta VALUES('annReady',?)").run(JSON.stringify({ profile: cfg.profile, dimension: cfg.dimension, projection: PROJECTION_DIM, count: total, k: centroids.length, builtAt: new Date().toISOString() }));
+    }
+    async assignAnn(cfg, signal) {
+        const db = this.db, centroids = this.annCentroids(cfg.profile);
+        if (!centroids.length)
+            return;
+        const insert = db.prepare('INSERT OR REPLACE INTO vector_clusters VALUES(?,?,?)');
+        const page = db.prepare('SELECT e.rowid rid,e.key,e.sketch FROM embeddings e LEFT JOIN vector_clusters v ON v.profile=e.profile AND v.key=e.key WHERE e.profile=? AND v.key IS NULL AND e.rowid>? ORDER BY e.rowid LIMIT ?');
+        let cursor = 0;
+        while (true) {
+            checkAbort(signal);
+            const rows = page.all(cfg.profile, cursor, 512);
+            if (!rows.length)
+                break;
+            const assigned = [];
+            for (const row of rows) {
+                cursor = row.rid;
+                assigned.push([row.key, nearestCentroid(projectSketch(row.sketch, cfg.dimension), centroids)]);
+            }
+            transaction(db, () => { for (const [key, cluster] of assigned)
+                insert.run(cfg.profile, key, cluster); });
+            await yieldLoop();
+        }
+        const total = db.prepare('SELECT count(*) n FROM embeddings WHERE profile=?').get(cfg.profile).n;
+        const raw = db.prepare("SELECT value FROM meta WHERE key='annReady'").get()?.value;
+        if (raw) {
+            try {
+                const meta = JSON.parse(raw);
+                if (meta.profile === cfg.profile) {
+                    meta.count = total;
+                    db.prepare("INSERT OR REPLACE INTO meta VALUES('annReady',?)").run(JSON.stringify(meta));
+                }
+            }
+            catch { /* rebuilt on the next ensure */ }
+        }
+    }
+    async scanSketchCandidates(qSketch, cfg, total, signal, prefix, limit) {
+        const db = this.db, scope = "(? IS NULL OR c.path=? OR substr(c.path,1,length(?)+1)=?||'/')", params = [prefix, prefix, prefix, prefix];
+        const candidateLimit = Math.min(512, Math.max(64, limit * 8));
+        // Stream int8 sketches with keyset pagination: memory stays bounded by a
+        // page plus the candidate list, independent of workspace vector count.
+        const page = db.prepare(`SELECT c.rowid rid,c.embed_key key,e.sketch FROM chunks c JOIN embeddings e ON e.key=c.embed_key AND e.profile=? WHERE ${scope} AND c.rowid>? ORDER BY c.rowid LIMIT ?`);
+        let cursor = 0, seen = 0, incomplete = false, best = [], keys = new Set();
+        while (true) {
+            checkAbort(signal);
+            const rows = page.all(cfg.profile, ...params, cursor, 1024);
+            if (!rows.length)
+                break;
+            for (const row of rows) {
+                cursor = row.rid;
+                seen++;
+                if (!row.sketch) {
+                    incomplete = true;
+                    continue;
+                }
+                if (keys.has(row.key))
+                    continue;
+                keys.add(row.key);
+                best.push({ key: row.key, score: sketchCosine(qSketch, row.sketch) });
+            }
+            if (best.length > candidateLimit * 4) {
+                best.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+                best = best.slice(0, candidateLimit);
+            }
+            await yieldLoop();
+        }
+        if (incomplete || seen !== total)
+            return null;
+        best.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+        return best.slice(0, candidateLimit).map(x => x.key);
+    }
+    async rescoreCandidates(queryVector, keys, cfg, signal, prefix, top) {
+        if (!keys.length)
+            return [];
+        const db = this.db, scope = "(? IS NULL OR c.path=? OR substr(c.path,1,length(?)+1)=?||'/')", scored = [];
+        for (let offset = 0; offset < keys.length; offset += 400) {
+            checkAbort(signal);
+            const batch = keys.slice(offset, offset + 400);
+            const rows = db.prepare(`SELECT c.id,c.embed_key key,e.vector FROM chunks c JOIN embeddings e ON e.key=c.embed_key AND e.profile=? WHERE e.key IN (${batch.map(() => '?').join(',')}) AND ${scope}`).all(cfg.profile, ...batch, prefix, prefix, prefix, prefix);
+            for (const row of rows)
+                scored.push({ id: row.id, score: cosine(queryVector, row.vector) });
+            if (scored.length > top * 4) {
+                scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+                scored.splice(top);
+            }
+            await yieldLoop();
+        }
+        scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+        return scored.slice(0, top);
+    }
     async dense(query, limit, signal, prefix = null) {
         const cfg = this.config.embed;
         if (!cfg)
             return { ids: [], note: 'disabled' };
         const db = this.db, scope = "(? IS NULL OR c.path=? OR substr(c.path,1,length(?)+1)=?||'/')", params = [prefix, prefix, prefix, prefix];
         const total = db.prepare(`SELECT count(*) n FROM chunks c WHERE ${scope}`).get(...params).n;
-        if (!total || total > cfg.maxVectors || total * cfg.dimension * 4 > maxVectorsBytes)
+        if (!total)
+            return { ids: [], note: 'empty workspace' };
+        if (total > cfg.maxVectors)
             return { ids: [], note: 'unavailable or over budget' };
         let fallback = null;
         const [q] = await embed(cfg, [cfg.queryPrefix + query], signal, event => { fallback = event.device; });
-        const rows = db.prepare(`SELECT c.id,e.vector FROM chunks c JOIN embeddings e ON e.key=c.embed_key AND e.profile=? WHERE ${scope}`).all(cfg.profile, ...params);
-        if (rows.length !== total)
+        const qSketch = sketchVector(q);
+        const embedded = db.prepare(`SELECT count(*) n FROM chunks c JOIN embeddings e ON e.key=c.embed_key AND e.profile=? WHERE ${scope}`).get(cfg.profile, ...params).n;
+        if (embedded !== total)
             return { ids: [], note: 'incomplete or index changed during query' };
-        const scored = [];
-        let i = 0;
-        for (const row of rows) {
-            checkAbort(signal);
-            scored.push({ id: row.id, score: cosine(q, row.vector) });
-            if (++i % 256 === 0)
-                await yieldLoop();
+        let keys = null, route = 'int8';
+        if (this.config.ann && total >= ANN_MIN_VECTORS) {
+            const centroids = this.annCentroids(cfg.profile);
+            if (centroids.length) {
+                const probes = nearestCentroids(projectSketch(qSketch, cfg.dimension), centroids, Math.max(4, Math.ceil(centroids.length / 8)));
+                const rows = db.prepare(`SELECT DISTINCT v.key FROM vector_clusters v JOIN chunks c ON c.embed_key=v.key WHERE v.profile=? AND v.cluster IN (${probes.map(() => '?').join(',')}) AND ${scope}`).all(cfg.profile, ...probes, ...params);
+                const candidates = new Set(rows.map(row => row.key));
+                if (candidates.size >= 32 && candidates.size <= total * 0.6) {
+                    keys = [...candidates];
+                    route = 'ivf';
+                }
+            }
         }
-        scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
-        return { ids: scored.slice(0, limit).map(x => x.id), note: fallback ? `complete exact cosine; ${fallback} fallback after inference failure` : 'complete exact cosine' };
+        if (!keys) {
+            keys = await this.scanSketchCandidates(qSketch, cfg, total, signal, prefix, limit);
+            if (!keys)
+                return { ids: [], note: 'incomplete or index changed during query' };
+        }
+        const scored = await this.rescoreCandidates(q, keys, cfg, signal, prefix, Math.max(64, limit * 8));
+        return { ids: scored.slice(0, limit).map(x => x.id), note: `${route} prefilter (${keys.length}/${total}) + exact rescore${fallback ? `; ${fallback} fallback after inference failure` : ''}` };
     }
     resolveBase(base) { if (!base)
         return null; const exts = ['', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '/index.ts', '/index.tsx', '/index.js', '/index.jsx']; const variants = [...new Set([base, ...(/\.[cm]?js$/.test(base) ? [base.replace(/\.[cm]?js$/, '')] : [])].flatMap(b => exts.map(x => b + x)))]; const get = this.db.prepare('SELECT path FROM files WHERE path=?'); if (get.get(base))
@@ -942,6 +1106,8 @@ export class ApexIndex {
         const finalMembership = new Set(await discover(this.root, this.config.excludes, signal));
         let budget = Math.min(maxChars, LIMITS.output - 4000);
         const checks = new Map();
+        const symbolSpan = db.prepare('SELECT qualified,start,end FROM symbols WHERE path=? AND start<=? AND end>=? ORDER BY (end-start) LIMIT 1');
+        const returnedRanges = new Map();
         for (const r of results) {
             if (final.length >= limit)
                 break;
@@ -966,6 +1132,31 @@ export class ApexIndex {
                     delete r.relationship.generation;
                 }
             }
+            // A matching fragment is often only part of a large declaration. When
+            // the whole enclosing symbol still fits the response budget, return it
+            // so a refactor or feature edit sees the complete contract.
+            let start = r.startLine, end = r.endLine;
+            const span = symbolSpan.get(r.path, start, end);
+            if (span && span.start <= start && span.end >= end && span.end - span.start <= 500) {
+                const lines = checks.get(r.path).text.split('\n');
+                const full = lines.slice(span.start - 1, span.end).join('\n');
+                const overhead = JSON.stringify({ ...r, code: '' }).length;
+                if (full.length <= 16000 && full.length + overhead <= budget) {
+                    r.code = full;
+                    r.symbol = span.qualified;
+                    r.truncated = false;
+                    r.expanded = true;
+                    start = span.start;
+                    end = span.end;
+                }
+            }
+            const ranges = returnedRanges.get(r.path) ?? [];
+            if (ranges.some(([a, b]) => a <= start && b >= end))
+                continue;
+            ranges.push([start, end]);
+            returnedRanges.set(r.path, ranges);
+            r.startLine = start;
+            r.endLine = end;
             let size = JSON.stringify(r).length;
             if (size > budget && budget > 900) {
                 const overhead = JSON.stringify({ ...r, code: '' }).length;

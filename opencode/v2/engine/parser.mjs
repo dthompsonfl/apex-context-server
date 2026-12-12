@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { parseStructure, prepareLanguages } from './tree-sitter.mjs';
+export { prepareLanguages };
 const require = createRequire(import.meta.url);
 let ts;
 try {
@@ -11,7 +13,7 @@ catch {
     }
     catch { /* explicit fallback */ }
 }
-export const parserVersion = ts ? `typescript-${ts.version}-apex-4` : 'text-fallback-apex-4';
+export const parserVersion = ts ? `typescript-${ts.version}-apex-6` : 'text-fallback-apex-6';
 export const tokens = value => (String(value).match(/[\p{L}\p{N}_$]+/gu) ?? []).flatMap(w => [...new Set([w, ...w.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').split(/[_$\s]+/)].filter(Boolean).map(v => v.toLowerCase().slice(0, 100)))]);
 export function queryTerms(value) { return [...new Set(tokens(value))].filter(t => !['the', 'a', 'an', 'to', 'in', 'of', 'is', 'for', 'and', 'how', 'where', 'what', 'find', 'does', 'which', 'this', 'that'].includes(t)).slice(0, 32); }
 const js = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
@@ -98,6 +100,35 @@ export function parse(rel, text) {
     }
     // These adapters identify declaration headings, not language semantics. Keep the provenance explicit.
     if (!regions.length) {
+        const structural = parseStructure(rel, text);
+        if (structural) {
+            parser = structural.parser;
+            if (structural.limited)
+                limited = true;
+            for (const boundary of structural.boundaries)
+                boundaries.add(boundary);
+            for (const symbol of structural.symbols)
+                addSymbol(symbol.name, symbol.qualified, symbol.kind, symbol.start, symbol.end, symbol.depth);
+        }
+        else {
+        if (/\.(?:md|mdx|markdown)$/i.test(rel)) {
+            // Keep documentation chunks aligned with sections, ignoring headings
+            // that only appear inside fenced code blocks.
+            let fence = null;
+            for (let i = 0; i < lines.length; i++) {
+                const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
+                if (marker) {
+                    if (!fence)
+                        fence = marker[1][0];
+                    else if (marker[1][0] === fence)
+                        fence = null;
+                    continue;
+                }
+                if (!fence && /^\s{0,3}#{1,6}\s+\S/.test(lines[i]))
+                    boundaries.add(i + 1);
+            }
+            parser = 'markdown-section';
+        }
         let patterns = [];
         if (rel.endsWith('.prisma'))
             patterns = [/^\s*(model|enum|type|view)\s+([\w]+)\s*\{/];
@@ -133,6 +164,7 @@ export function parse(rel, text) {
                     boundaries.add(end + 1);
                 }
             }
+        }
         }
     }
     if (limited)

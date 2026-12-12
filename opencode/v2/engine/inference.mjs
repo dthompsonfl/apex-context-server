@@ -27,7 +27,7 @@ export function configFromEnv(env = process.env) {
         fallback: fallbackPolicy(env.APEX_V2_INFER_FALLBACK),
         keepAlive: keepAlive(env.APEX_V2_INFER_KEEP_ALIVE),
     };
-    const cfg = { excludes: [...new Set(excludes)].sort(), pollMs: boundedInt(env.APEX_V2_POLL_MS, 15000, 1000, 120000), auto: flag(env.APEX_V2_AUTO, true), semantic: flag(env.APEX_V2_SEMANTIC, true), cacheKeep: boundedInt(env.APEX_V2_CACHE_KEEP, 8, 1, 64), cacheMaxAgeDays: boundedInt(env.APEX_V2_CACHE_MAX_AGE_DAYS, 30, 1, 365), inference, embed: null, rerank: null,
+    const cfg = { excludes: [...new Set(excludes)].sort(), pollMs: boundedInt(env.APEX_V2_POLL_MS, 15000, 1000, 120000), auto: flag(env.APEX_V2_AUTO, true), semantic: flag(env.APEX_V2_SEMANTIC, true), ann: flag(env.APEX_V2_ANN, true), cacheKeep: boundedInt(env.APEX_V2_CACHE_KEEP, 8, 1, 64), cacheMaxAgeDays: boundedInt(env.APEX_V2_CACHE_MAX_AGE_DAYS, 30, 1, 365), inference, embed: null, rerank: null,
         limits: {
             files: boundedInt(env.APEX_V2_MAX_FILES, 30000, 100, 200000),
             sourceBytes: boundedInt(env.APEX_V2_MAX_SOURCE_BYTES, 64 * 1024 * 1024, 1024 * 1024, 512 * 1024 * 1024),
@@ -44,11 +44,11 @@ export function configFromEnv(env = process.env) {
         if (!env.APEX_V2_EMBED_REVISION || !env.APEX_V2_EMBED_DIM)
             throw new Error('Embedding revision and dimensions are required');
         const api = env.APEX_V2_EMBED_API ?? 'ollama';
-        if (!['ollama', 'openai'].includes(api))
-            throw new Error('Embedding API must be ollama or openai');
+        if (!['ollama', 'openai', 'tei'].includes(api))
+            throw new Error('Embedding API must be ollama, openai or tei');
         if (inference.device !== 'auto' && api !== 'ollama')
             throw new Error('Inference device policy applies only to the ollama embedding API');
-        cfg.embed = { api, url: loopback(env.APEX_V2_EMBED_URL ?? (api === 'openai' ? 'http://127.0.0.1:11434/v1/embeddings' : 'http://127.0.0.1:11434/api/embed')), model: env.APEX_V2_EMBED_MODEL, revision: env.APEX_V2_EMBED_REVISION, dimension: boundedInt(env.APEX_V2_EMBED_DIM, 0, 1, 4096), queryPrefix: env.APEX_V2_QUERY_PREFIX ?? '', docPrefix: env.APEX_V2_DOC_PREFIX ?? '', batch: boundedInt(env.APEX_V2_BATCH, 16, 1, 128), maxVectors: boundedInt(env.APEX_V2_MAX_VECTORS, 10000, 1, 50000), device: api === 'ollama' ? inference.device : 'auto', keepAlive: api === 'ollama' ? inference.keepAlive : null, timeoutMs: inference.timeoutMs, fallback: inference.fallback };
+        cfg.embed = { api, url: loopback(env.APEX_V2_EMBED_URL ?? (api === 'openai' ? 'http://127.0.0.1:11434/v1/embeddings' : api === 'tei' ? 'http://127.0.0.1:8080/embed' : 'http://127.0.0.1:11434/api/embed')), model: env.APEX_V2_EMBED_MODEL, revision: env.APEX_V2_EMBED_REVISION, dimension: boundedInt(env.APEX_V2_EMBED_DIM, 0, 1, 4096), queryPrefix: env.APEX_V2_QUERY_PREFIX ?? '', docPrefix: env.APEX_V2_DOC_PREFIX ?? '', batch: boundedInt(env.APEX_V2_BATCH, 16, 1, 128), maxVectors: boundedInt(env.APEX_V2_MAX_VECTORS, 10000, 1, 200000), device: api === 'ollama' ? inference.device : 'auto', keepAlive: api === 'ollama' ? inference.keepAlive : null, timeoutMs: inference.timeoutMs, fallback: inference.fallback };
         for (const value of [cfg.embed.model, cfg.embed.revision, cfg.embed.queryPrefix, cfg.embed.docPrefix])
             if (value.length > 2048)
                 throw new Error('Embedding model metadata or prefix exceeds limit');
@@ -188,9 +188,9 @@ export async function probeEmbedding({ url, api = 'ollama', model }, signal) {
     if (!['ollama', 'openai'].includes(api))
         throw new Error('Embedding API must be ollama or openai');
     const endpoint = loopback(url);
-    const body = api === 'ollama' ? { model, input: ['apex dimension probe'], truncate: false } : { model, input: ['apex dimension probe'], encoding_format: 'float' };
+    const body = api === 'ollama' ? { model, input: ['apex dimension probe'], truncate: false } : api === 'tei' ? { inputs: ['apex dimension probe'] } : { model, input: ['apex dimension probe'], encoding_format: 'float' };
     const response = await post(endpoint, body, signal);
-    const vector = api === 'ollama' ? response?.embeddings?.[0] : Array.isArray(response?.data) ? [...response.data].sort((a, b) => a.index - b.index)[0]?.embedding : undefined;
+    const vector = api === 'ollama' ? response?.embeddings?.[0] : api === 'tei' ? (Array.isArray(response) ? response[0] : response?.embeddings?.[0]) : Array.isArray(response?.data) ? [...response.data].sort((a, b) => a.index - b.index)[0]?.embedding : undefined;
     if (!Array.isArray(vector) || !vector.length || vector.length > 4096 || vector.some(x => typeof x !== 'number' || !Number.isFinite(x)))
         throw new Error('Endpoint returned an invalid embedding vector');
     return { dimension: vector.length };
@@ -202,9 +202,29 @@ export function encodeVector(value, dim) { if (!Array.isArray(value) || value.le
 export function cosine(a, b) { if (a.length !== b.length)
     throw new Error('Vector profile mismatch'); const x = Buffer.from(a.buffer, a.byteOffset, a.byteLength), y = Buffer.from(b.buffer, b.byteOffset, b.byteLength); let score = 0; for (let i = 0; i < x.length; i += 4)
     score += x.readFloatLE(i) * y.readFloatLE(i); return score; }
+// A compact int8 sketch is a candidate filter only: it cuts dense-search I/O
+// and memory by 4x, then the surviving candidates are rescored exactly.
+export const SKETCH_SCALE = 127;
+export function sketchVector(vector) {
+    const count = vector.byteLength >>> 2, sketch = Buffer.alloc(count);
+    for (let i = 0; i < count; i++) {
+        const value = Math.max(-1, Math.min(1, vector.readFloatLE(i * 4)));
+        sketch.writeInt8(Math.max(-SKETCH_SCALE, Math.min(SKETCH_SCALE, Math.round(value * SKETCH_SCALE))), i);
+    }
+    return sketch;
+}
+export function sketchCosine(a, b) {
+    if (a.length !== b.length)
+        throw new Error('Vector profile mismatch');
+    const x = new Int8Array(a.buffer, a.byteOffset, a.byteLength), y = new Int8Array(b.buffer, b.byteOffset, b.byteLength);
+    let score = 0;
+    for (let i = 0; i < x.length; i++)
+        score += x[i] * y[i];
+    return score / (SKETCH_SCALE * SKETCH_SCALE);
+}
 export async function embed(cfg, inputs, signal, onEvent) {
     const ollama = cfg.api === 'ollama';
-    const body = ollama ? { model: cfg.model, input: inputs, truncate: false } : { model: cfg.model, input: inputs, encoding_format: 'float' };
+    const body = ollama ? { model: cfg.model, input: inputs, truncate: false } : cfg.api === 'tei' ? { inputs } : { model: cfg.model, input: inputs, encoding_format: 'float' };
     if (ollama) {
         // num_gpu is the number of layers to offload: 999 requests all of them,
         // 0 forces CPU. `auto` sends nothing and keeps the server's own choice.
@@ -231,6 +251,8 @@ export async function embed(cfg, inputs, signal, onEvent) {
     let result;
     if (cfg.api === 'ollama')
         result = response.embeddings;
+    else if (cfg.api === 'tei')
+        result = Array.isArray(response) ? response : response?.embeddings;
     else if (Array.isArray(response.data)) {
         const sorted = [...response.data].sort((a, b) => a.index - b.index);
         if (sorted.some((x, i) => x.index !== i))

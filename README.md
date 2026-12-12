@@ -98,6 +98,7 @@ Resource budgets: 1 MiB per file, 30,000 discovered files, 64 MiB total source, 
 - [Live demo](docs/DEMO.md)
 - [Verification ledger](docs/VERIFICATION.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Apex vs Kilo Code retrieval review](docs/RETRIEVAL_COMPARISON.md)
 - [Portfolio case study](docs/PORTFOLIO_CASE_STUDY.md)
 
 Troubleshooting: rebuild `dist` if missing; rerun `npm ci` for missing dependencies; for a corrupt cache, stop the server and remove only the matching JSON in `apex-context-index`. When watcher monitoring is unavailable, the next retrieval still reconciles the filesystem. Installation conflicts should be resolved by reviewing owned-path manifests, not deleting unrelated config.

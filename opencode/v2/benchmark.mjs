@@ -55,11 +55,11 @@ try {
         for (const q of queries) {
             const start = performance.now();
             const res = await index.search({ query: q.query, mode: mode === 'auto' ? (q.mode ?? 'auto') : mode, limit: 10 });
-            const hits = [...new Set(res.results.map(r => r.path))], rel = new Set(q.relevant), dcg = hits.reduce((sum, p, i) => sum + (rel.has(p) ? 1 / Math.log2(i + 2) : 0), 0), idcg = [...rel].slice(0, 10).reduce((sum, _p, i) => sum + 1 / Math.log2(i + 2), 0);
-            rows.push({ query: q.query, mode: res.mode, hit1: +rel.has(hits[0]), hit5: +hits.slice(0, 5).some(p => rel.has(p)), recall10: hits.filter(p => rel.has(p)).length / rel.size, ndcg10: dcg / idcg, ms: performance.now() - start, bytes: Buffer.byteLength(JSON.stringify(res)), notes: res.notes });
+            const hits = [...new Set(res.results.map(r => r.path))], rel = new Set(q.relevant), dcg = hits.reduce((sum, p, i) => sum + (rel.has(p) ? 1 / Math.log2(i + 2) : 0), 0), idcg = [...rel].slice(0, 10).reduce((sum, _p, i) => sum + 1 / Math.log2(i + 2), 0), first = hits.findIndex(p => rel.has(p));
+            rows.push({ query: q.query, mode: res.mode, hit1: +rel.has(hits[0]), hit5: +hits.slice(0, 5).some(p => rel.has(p)), mrr: first < 0 ? 0 : 1 / (first + 1), recall10: hits.filter(p => rel.has(p)).length / rel.size, ndcg10: dcg / idcg, ms: performance.now() - start, bytes: Buffer.byteLength(JSON.stringify(res)), notes: res.notes });
         }
         const mean = key => rows.reduce((s, r) => s + r[key], 0) / rows.length;
-        results.push({ mode, hit1: mean('hit1'), hit5: mean('hit5'), recall10: mean('recall10'), ndcg10: mean('ndcg10'), p50Ms: percentile(rows.map(r => r.ms), .5), p95Ms: percentile(rows.map(r => r.ms), .95), meanResponseBytes: mean('bytes'), rows });
+        results.push({ mode, hit1: mean('hit1'), hit5: mean('hit5'), mrr: mean('mrr'), recall10: mean('recall10'), ndcg10: mean('ndcg10'), p50Ms: percentile(rows.map(r => r.ms), .5), p95Ms: percentile(rows.map(r => r.ms), .95), meanResponseBytes: mean('bytes'), rows });
     }
     console.log(JSON.stringify({ corpus, warning: 'Retrieval-only; small synthetic corpus is a smoke test, not evidence of superiority. Dense results require a real local model; degraded runs must be excluded from claims.', node: process.version, platform: process.platform, parserVersion, revision: cold.revision, profile: cfg.embed?.profile ?? null, files: cold.files, chunks: cold.chunks, phase: cold.phase, coldMs, warmReconcileMs: warmMs, rssBytes: process.memoryUsage().rss, results }, null, 2));
 }

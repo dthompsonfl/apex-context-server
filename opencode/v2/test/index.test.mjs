@@ -6,8 +6,8 @@ import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { ApexIndex, classify } from '../engine/index.mjs';
-import { configFromEnv, encodeVector, cosine } from '../engine/inference.mjs';
-import { safeRead, allowed } from '../engine/policy.mjs';
+import { configFromEnv, encodeVector, cosine, sketchVector, sketchCosine } from '../engine/inference.mjs';
+import { safeRead, allowed, sha } from '../engine/policy.mjs';
 import { parse, parserVersion, tokens } from '../engine/parser.mjs';
 async function fixture(t, config = {}) {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'apex-v2-test-')), root = path.join(dir, 'repo'), cacheDir = path.join(dir, 'cache');
@@ -72,6 +72,22 @@ test('incremental updates, persistent storage, exact symbol, BM25 and imports', 
     r = await i.search({ query: 'validateUser', mode: 'symbol' });
     assert.equal(r.results[0].path, 'src/renamed.ts');
 });
+test('search expands a matching chunk to the full enclosing symbol for edits', async (t) => {
+    const f = await fixture(t, { APEX_V2_SEMANTIC: '0' });
+    const body = Array.from({ length: 90 }, (_, n) => `  const value${n} = ${n};`).join('\n');
+    await f.put('src/large.ts', `export function largeFeature(input: number) {\n${body}\n  const middleMarker = input + 90;\n  return middleMarker;\n}\n`);
+    const i = await f.open();
+    await i.refresh();
+    const r = await i.search({ query: 'middleMarker', mode: 'lexical', limit: 5 });
+    const hit = r.results.find(x => x.path === 'src/large.ts');
+    assert.ok(hit, JSON.stringify(r.results));
+    assert.equal(hit.expanded, true);
+    assert.equal(hit.symbol, 'largeFeature');
+    assert.equal(hit.startLine, 1);
+    assert.equal(hit.endLine, 94);
+    assert.match(hit.code, /export function largeFeature/);
+    assert.match(hit.code, /return middleMarker/);
+});
 test('ignore policy, symlinks, secret redaction, and no stale ignored source', async (t) => {
     const f = await fixture(t);
     await f.put('.gitignore', 'ignored.ts\n');
@@ -130,14 +146,44 @@ test('writer lock and workspace isolation', async (t) => {
     assert.equal((await j.search({ query: 'otherOnly', mode: 'symbol' })).results[0].path, 'x.ts');
     await j.close();
 });
-async function inference(t) { let calls = 0, fail = false; const srv = createServer(async (req, res) => { let data = ''; for await (const chunk of req)
+test('an older derived-index schema is rebuilt instead of rejected', async (t) => {
+    const f = await fixture(t);
+    await f.put('src/alpha.ts', 'export function alphaLegacySchema() { return 1; }');
+    let i = await f.open();
+    await i.refresh();
+    await i.close();
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(path.join(f.cacheDir, sha(f.root), 'index.sqlite'));
+    try {
+        db.exec("PRAGMA user_version=3;DROP TABLE embeddings;DELETE FROM meta WHERE key='parseProfile'");
+    }
+    finally {
+        db.close();
+    }
+    i = await f.open();
+    const s = await i.refresh();
+    assert.equal(s.files, 1);
+    const r = await i.search({ query: 'alphaLegacySchema', mode: 'symbol' });
+    assert.equal(r.results[0]?.path, 'src/alpha.ts');
+});
+function variedVector(text) {
+    // The query and the alphaTarget document share an anchor so dense recall is
+    // deterministic. Other documents fall into eight noisy clusters, which is a
+    // more realistic embedding distribution than uniform random points.
+    const anchored = /alphaTarget/.test(text) || text === 'alpha';
+    const group = anchored ? 8 : ([...text].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) >>> 0) % 8;
+    const values = Array.from({ length: 12 }, (_, i) => i === group ? 1 : i < 8 ? Math.sin(group * 17 + i) * 0.05 : 0);
+    const norm = Math.hypot(...values);
+    return values.map(value => value / norm);
+}
+async function inference(t, varied = false) { let calls = 0, fail = false; const srv = createServer(async (req, res) => { let data = ''; for await (const chunk of req)
     data += chunk; const body = JSON.parse(data); res.setHeader('Content-Type', 'application/json'); if (fail) {
     res.statusCode = 503;
     res.end('{}');
     return;
 } if (req.url === '/embed') {
     calls += body.input.length;
-    res.end(JSON.stringify({ embeddings: body.input.map(s => /alpha|first/i.test(s) ? [1, 0, 0] : [0, 1, 0]) }));
+    res.end(JSON.stringify({ embeddings: body.input.map(s => varied ? variedVector(s) : (/alpha|first/i.test(s) ? [1, 0, 0] : [0, 1, 0])) }));
 }
 else if (req.url === '/rerank') {
     res.end(JSON.stringify({ results: body.documents.map((_d, i) => ({ index: i, relevance_score: i })) }));
@@ -145,7 +191,7 @@ else if (req.url === '/rerank') {
 else {
     res.statusCode = 404;
     res.end('{}');
-} }); await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => srv.close(r))); const port = srv.address().port; return { get calls() { return calls; }, fail() { fail = true; }, env: { APEX_V2_EMBED_MODEL: 'fake-code', APEX_V2_EMBED_REVISION: 'test1', APEX_V2_EMBED_DIM: '3', APEX_V2_EMBED_URL: `http://127.0.0.1:${port}/embed`, APEX_V2_RERANK_URL: `http://127.0.0.1:${port}/rerank`, APEX_V2_RERANK_MODEL: 'fake-rerank' } }; }
+} }); await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => new Promise(r => srv.close(r))); const port = srv.address().port; return { get calls() { return calls; }, fail() { fail = true; }, env: { APEX_V2_EMBED_MODEL: 'fake-code', APEX_V2_EMBED_REVISION: 'test1', APEX_V2_EMBED_DIM: varied ? '12' : '3', APEX_V2_EMBED_URL: `http://127.0.0.1:${port}/embed`, APEX_V2_RERANK_URL: `http://127.0.0.1:${port}/rerank`, APEX_V2_RERANK_MODEL: 'fake-rerank' } }; }
 test('local embedding cache, dense search, reranker and graceful fallback', async (t) => {
     const fake = await inference(t);
     const f = await fixture(t, fake.env);
@@ -161,7 +207,7 @@ test('local embedding cache, dense search, reranker and graceful fallback', asyn
     assert.equal(fake.calls, initial);
     let r = await i.search({ query: 'first', mode: 'dense' });
     assert.equal(r.results[0].path, 'alpha.ts');
-    assert.ok(r.notes.includes('dense: complete exact cosine'));
+    assert.ok(r.notes.some(note => /dense: int8 prefilter .* exact rescore/.test(note)), JSON.stringify(r.notes));
     r = await i.search({ query: 'function', mode: 'hybrid' });
     assert.ok(r.notes.includes('local reranker applied'));
     await f.put('beta.ts', 'export function beta() { return 3; }');
@@ -177,6 +223,30 @@ test('local embedding cache, dense search, reranker and graceful fallback', asyn
     const degraded = await i.refresh();
     assert.equal(degraded.embedding, 'degraded');
     assert.equal(degraded.vectors, 0);
+});
+test('dense pagination and IVF keep recall on a large synthetic corpus', async (t) => {
+    const fake = await inference(t, true);
+    const f = await fixture(t, { ...fake.env, APEX_V2_ANN: '0' });
+    const lines = Array.from({ length: 1100 }, (_, n) => `export function f${n}() { return ${n}; }`);
+    lines.push('export function alphaTarget() { return "alpha"; }');
+    await f.put('src/many.ts', lines.join('\n'));
+    let i = await f.open();
+    await i.refresh();
+    const r = await i.search({ query: 'alpha', mode: 'dense', limit: 3 });
+    assert.equal(r.results[0]?.path, 'src/many.ts');
+    assert.match(r.results[0]?.code ?? '', /alphaTarget/);
+    assert.ok(r.notes.some(note => /int8 prefilter .* exact rescore/.test(note)), JSON.stringify(r.notes));
+    await i.close();
+    i = await f.open({ ...fake.env, APEX_V2_ANN: '1' });
+    await i.refresh();
+    const ann = await i.search({ query: 'alpha', mode: 'dense', limit: 3 });
+    assert.equal(ann.results[0]?.path, 'src/many.ts');
+    assert.match(ann.results[0]?.code ?? '', /alphaTarget/);
+    // The IVF structures are built and fully assigned; a skewed corpus may
+    // still choose the exact full-scan fallback, which is the intended policy.
+    assert.ok(i.db.prepare('SELECT count(*) n FROM vector_centroids').get().n > 0);
+    assert.equal(i.db.prepare('SELECT count(*) n FROM vector_clusters').get().n, 1101);
+    assert.ok(ann.notes.some(note => /(ivf|int8) prefilter .* exact rescore/.test(note)), JSON.stringify(ann.notes));
 });
 test('dense retrieval reports over-budget instead of ready when the corpus exceeds maxVectors', async (t) => {
     const fake = await inference(t);
@@ -198,6 +268,10 @@ test('limits, validation, cancellation and vector profile safety', async (t) => 
     assert.throws(() => encodeVector([0, 0], 2));
     assert.throws(() => encodeVector([1, 2, 3], 2));
     assert.ok(Math.abs(cosine(encodeVector([1, 2], 2), encodeVector([1, 2], 2)) - 1) < 1e-6);
+    const sketchA = sketchVector(encodeVector([1, 2], 2)), sketchB = sketchVector(encodeVector([2, 1], 2));
+    assert.ok(Math.abs(sketchCosine(sketchA, sketchA) - 1) < 0.01);
+    assert.ok(sketchCosine(sketchA, sketchB) < sketchCosine(sketchA, sketchA));
+    assert.throws(() => sketchCosine(sketchA, Buffer.alloc(4)));
     const f = await fixture(t);
     await f.put('a.ts', 'export function a() {}');
     const i = await f.open();

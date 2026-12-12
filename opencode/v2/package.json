@@ -35,7 +35,9 @@
     "smoke:host": "node host-smoke.mjs"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.5.1"
+    "@opencode/plugin": "^2.5.1",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.25.10"
   },
   "peerDependencies": {
     "@opentui/core": "0.9.13",

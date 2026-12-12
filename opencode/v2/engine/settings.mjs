@@ -10,6 +10,7 @@ export const ALLOWED_SETTINGS = new Set([
     'APEX_V2_AUTO',
     'APEX_V2_POLL_MS',
     'APEX_V2_SEMANTIC',
+    'APEX_V2_ANN',
     'APEX_V2_EXCLUDE',
     'APEX_V2_CACHE_KEEP',
     'APEX_V2_CACHE_MAX_AGE_DAYS',
@@ -97,6 +98,7 @@ export function publicSettings(config, env = {}) {
         auto: config.auto,
         pollMs: config.pollMs,
         semantic: config.semantic,
+        ann: config.ann,
         excludes: [...config.excludes],
         cache: {
             keep: config.cacheKeep ?? 8,

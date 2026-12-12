@@ -59,7 +59,7 @@ Runtime edits are validated against the same bounds as worker startup and persis
 ### Value format
 
 - Every value is ultimately a string. Numeric settings must be **whole numbers** (integers) inside their range; anything else fails startup with `Invalid bounded integer (min-max)`.
-- Boolean-style switches (`APEX_V2_AUTO`, `APEX_V2_SEMANTIC`) are **on unless the value is `0` or `false`** (case-insensitive). An unset or blank value keeps the default.
+- Boolean-style switches (`APEX_V2_AUTO`, `APEX_V2_SEMANTIC`, `APEX_V2_ANN`) are **on unless the value is `0` or `false`** (case-insensitive). An unset or blank value keeps the default.
 - Sizes are in **bytes**. `MiB` means mebibytes: 1 MiB = 1024 × 1024 = 1,048,576 bytes.
 - Paths in `APEX_V2_EXCLUDE` are **relative** to the workspace root and must use forward slashes.
 
@@ -95,18 +95,19 @@ Defaults and ranges below match `engine/inference.mjs`; the README table describ
 | `APEX_V2_AUTO` | `1` (on) | `0` turns watcher/polling off |
 | `APEX_V2_POLL_MS` | `15000` | Integer 1000–120000 (milliseconds) |
 | `APEX_V2_SEMANTIC` | `1` (on) | `0` turns the compiler graph off |
+| `APEX_V2_ANN` | `1` (on) | `0` turns the IVF dense candidate index off |
 | `APEX_V2_EXCLUDE` | empty | Comma-separated relative prefixes |
 | `APEX_V2_CACHE_KEEP` | `8` | Integer 1–64 |
 | `APEX_V2_CACHE_MAX_AGE_DAYS` | `30` | Integer 1–365 |
 | `APEX_V2_EMBED_MODEL` | unset | Model ID string; unset means dense search off |
 | `APEX_V2_EMBED_REVISION` | required when enabled | Immutable revision label |
 | `APEX_V2_EMBED_DIM` | required when enabled | Integer 1–4096 |
-| `APEX_V2_EMBED_API` | `ollama` | `ollama` or `openai` |
+| `APEX_V2_EMBED_API` | `ollama` | `ollama`, `openai` or `tei` |
 | `APEX_V2_EMBED_URL` | `http://127.0.0.1:11434/api/embed` (Ollama) or `http://127.0.0.1:11434/v1/embeddings` (OpenAI mode) | HTTP loopback URL |
 | `APEX_V2_DOC_PREFIX` | empty | String, up to 2048 characters |
 | `APEX_V2_QUERY_PREFIX` | empty | String, up to 2048 characters |
 | `APEX_V2_BATCH` | `16` | Integer 1–128 |
-| `APEX_V2_MAX_VECTORS` | `10000` | Integer 1–50000, plus a 64 MiB total bound |
+| `APEX_V2_MAX_VECTORS` | `10000` | Integer 1–200000 |
 | `APEX_V2_RERANK_URL` | unset | HTTP loopback URL; unset means no reranker |
 | `APEX_V2_RERANK_MODEL` | required when reranking | Model ID, up to 512 characters |
 | `APEX_V2_INFER_DEVICE` | `auto` | `auto`, `gpu` or `cpu` (Ollama embeddings only) |
@@ -157,6 +158,14 @@ Defaults and ranges below match `engine/inference.mjs`; the README table describ
 - **Format:** Off when the value is `0` or `false`.
 - **Raising / lowering:** Despite the name, this does **not** control embeddings; it controls the compiler graph. `0` skips graph building (faster indexing, less memory) while keeping exact symbol search, literal search and keyword search. `1` gives you cross-file "who calls this" answers. If the graph is disabled, trace/impact modes fall back to syntactic and import-based relationships.
 - **Example:** `APEX_V2_SEMANTIC=0`
+
+### `APEX_V2_ANN`
+
+- **Purpose:** Enables the IVF candidate index for dense (embedding) search.
+- **Default:** `1` (on).
+- **Format:** Off when the value is `0` or `false`.
+- **Raising / lowering:** On, Apex clusters int8 sketches and probes only the nearest clusters before exactly rescoring the candidates. It falls back to a full sketch scan whenever the probed set is too small or too large, so recall never silently collapses to an empty result. Off forces the full scan, which is simpler but linear in the number of vectors. This does not change stored vectors or their profile.
+- **Example:** `APEX_V2_ANN=0`
 
 ### `APEX_V2_EXCLUDE`
 
@@ -298,14 +307,14 @@ Apex sends text to your local embedding server, receives vectors, and stores the
 
 - **Purpose:** The request/response shape used to talk to your embedding server.
 - **Default:** `ollama`.
-- **Format:** `ollama` or `openai`.
-- **Raising / lowering:** Not numeric. `ollama` uses Ollama's native `/api/embed` shape; `openai` uses the OpenAI-compatible `/v1/embeddings` shape (`{ model, input, encoding_format: "float" }` and `data[].embedding`). Any other value is rejected.
+- **Format:** `ollama`, `openai` or `tei`.
+- **Raising / lowering:** Not numeric. `ollama` uses Ollama's native `/api/embed` shape; `openai` uses the OpenAI-compatible `/v1/embeddings` shape (`{ model, input, encoding_format: "float" }` and `data[].embedding`); `tei` uses HuggingFace Text Embeddings Inference's `/embed` shape (`{ inputs }` and a top-level array or `embeddings`). Any other value is rejected.
 - **Example:** `APEX_V2_EMBED_API=openai`
 
 ### `APEX_V2_EMBED_URL`
 
 - **Purpose:** The exact local endpoint that receives embedding requests.
-- **Default:** `http://127.0.0.1:11434/api/embed` for `ollama`; `http://127.0.0.1:11434/v1/embeddings` for `openai`.
+- **Default:** `http://127.0.0.1:11434/api/embed` for `ollama`; `http://127.0.0.1:11434/v1/embeddings` for `openai`; `http://127.0.0.1:8080/embed` for `tei`.
 - **Format:** An HTTP URL whose host is literally `127.0.0.1` or `[::1]`, with no username, password, query string or fragment. Redirects are rejected.
 - **Raising / lowering:** Not numeric. Point it at whatever port your local server uses.
 - **Example:** `APEX_V2_EMBED_URL=http://127.0.0.1:8080/v1/embeddings`
@@ -338,8 +347,8 @@ Apex sends text to your local embedding server, receives vectors, and stores the
 
 - **Purpose:** Maximum number of chunks that may store a vector.
 - **Default:** `10000`.
-- **Format:** Integer 1–50000, with an additional hard bound of 64 MiB of vector data (`chunks × dimension × 4 bytes`).
-- **Raising / lowering:** Raise to enable dense search over bigger workspaces; lower to bound disk and query time. If the corpus exceeds either bound, vector filling stops with `Dense corpus exceeds exact-vector budget; lexical remains available`, and dense search reports unavailable rather than silently degrading. Changing it does not invalidate stored vectors.
+- **Format:** Integer 1–200000.
+- **Raising / lowering:** Raise to enable dense search over bigger workspaces; lower to bound disk and query time. Dense search streams compact int8 sketches and rescoring is exact only for the surviving candidates, so query memory stays bounded while latency still grows with the corpus. If the corpus exceeds this bound, vector filling stops with `Dense corpus exceeds exact-vector budget; lexical remains available`, and dense search reports unavailable rather than silently degrading. Changing it does not invalidate stored vectors.
 - **Example:** `APEX_V2_MAX_VECTORS=25000`
 
 ---
@@ -422,7 +431,7 @@ The embedding profile is a hash of:
 
 - model ID,
 - revision,
-- API shape (`ollama`/`openai`),
+- API shape (`ollama`/`openai`/`tei`),
 - URL,
 - dimension,
 - document prefix and query prefix.
