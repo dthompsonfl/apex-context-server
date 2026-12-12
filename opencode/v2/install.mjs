@@ -142,8 +142,14 @@ export async function manage({ directory, plugin, command = 'install', dryRun = 
     if (!candidates.includes(filename))
         throw new Error('Invalid manifest filename');
     const file = path.join(directory, filename);
-    if (record)
-        validateRecord(record, spec, filename);
+    if (record) {
+        try {
+            validateRecord(record, spec, filename);
+        }
+        catch (error) {
+            throw new Error(`${error.message} at ${manifestPath}; remove it and the Apex plugin entry, or run uninstall from the original checkout`);
+        }
+    }
     const current = await readSafe(file);
     const currentHash = current?.hash ?? null;
     let state, action;

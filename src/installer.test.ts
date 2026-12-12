@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, readFile, rm, writeFile, access } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile, access } from "node:fs/promises";
 
 const exec = promisify(execFile);
 const repo = process.cwd();
@@ -45,6 +45,32 @@ test("OpenCode project install preserves JSONC and unrelated config, and is reve
     assert.doesNotMatch(remaining, /"apex-context"/);
     await assert.rejects(access(path.join(project, ".opencode/apex-context-server")));
     await assert.rejects(access(path.join(fakeGlobal, "opencode.json")));
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});
+
+test("installer re-anchors a manifest copied from another checkout", { timeout: 240000 }, async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), "apex-installer-relocated-"));
+  const source = path.join(temp, "source");
+  const target = path.join(temp, "target");
+  const env = (project: string) => ({ ...process.env, APEX_CONTEXT_PROJECT_DIR: project, OPENCODE_CONFIG_DIR: path.join(temp, "fake-global") });
+  try {
+    await mkdir(source, { recursive: true });
+    await run(setup, ["--scope", "project"], env(source));
+    await mkdir(target, { recursive: true });
+    await cp(path.join(source, ".opencode"), path.join(target, ".opencode"), { recursive: true });
+    await cp(path.join(source, "opencode.json"), path.join(target, "opencode.json"));
+    // A fresh clone has the manifest and static assets, but not the ignored runtime build.
+    await rm(path.join(target, ".opencode/apex-context-server/dist"), { recursive: true, force: true });
+    await rm(path.join(target, ".opencode/apex-context-server/node_modules"), { recursive: true, force: true });
+    await run(setup, ["--scope", "project"], env(target));
+    const config = await readFile(path.join(target, "opencode.json"), "utf8");
+    assert.match(config, new RegExp(target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(config, new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const manifest = JSON.parse(await readFile(path.join(target, ".opencode/apex-context-manifest.json"), "utf8"));
+    assert.equal(manifest.configPath, path.join(target, "opencode.json"));
+    await access(path.join(target, ".opencode/apex-context-server/dist/index.js"));
+    await run(uninstall, ["--scope", "project"], env(target));
+    await assert.rejects(access(path.join(target, ".opencode/apex-context-manifest.json")));
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
 

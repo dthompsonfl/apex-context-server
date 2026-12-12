@@ -3,3 +3,9 @@ dist/
 *.zip
 .DS_Store
 npm-debug.log*
+
+# Local OpenCode installer output (contains absolute machine-specific paths).
+/.opencode/
+/opencode.json
+/.apex-v2-install.json
+/.apex-v2-install.lock

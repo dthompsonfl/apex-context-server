@@ -54,6 +54,38 @@ const server = client === "v1"
 const mcpPath = client === "v1" ? ["mcp", "apex-context"] : ["mcp", "servers", "apex-context"];
 const otherPath = client === "v1" ? ["mcp", "servers", "apex-context"] : ["mcp", "apex-context"];
 
+/**
+ * Installer output is intentionally local, but a checkout may still contain a
+ * manifest copied from another machine. Re-anchor it only when every static
+ * managed asset still matches its recorded hash; the runtime directory is
+ * replaceable and is verified again by the install transaction.
+ */
+async function adoptRelocatedManifest(manifest) {
+  if (typeof manifest.configPath !== "string") return null;
+  const previousConfigPath = path.resolve(manifest.configPath);
+  const previousDir = scope === "project"
+    ? path.join(path.dirname(previousConfigPath), ".opencode")
+    : path.dirname(previousConfigPath);
+  const owned = manifest.owned;
+  if (!owned || typeof owned !== "object" || Array.isArray(owned)) return null;
+  if (Object.keys(owned).length !== managedPaths.length) return null;
+  const remapped = {};
+  for (const target of managedPaths) {
+    const oldTarget = path.join(previousDir, path.relative(opencodeDir, target));
+    if (!Object.prototype.hasOwnProperty.call(owned, oldTarget)) return null;
+    remapped[target] = owned[oldTarget];
+  }
+  for (const target of managedPaths) {
+    const onDisk = await exists(target);
+    if (target === installDir) {
+      if (onDisk && (await lstat(target)).isSymbolicLink()) return null;
+      continue;
+    }
+    if (!onDisk || await managedHash(target) !== remapped[target]) return null;
+  }
+  return { ...manifest, configPath: previousConfigPath, owned: remapped };
+}
+
 async function main() {
   if (await exists(opencodeDir) && (await lstat(opencodeDir)).isSymbolicLink()) {
     throw new Error("OpenCode install directory cannot be a symlink");
@@ -66,11 +98,24 @@ async function main() {
   if (await exists(journalPath(opencodeDir))) {
     throw new Error("Incomplete transaction found. Run setup:opencode with --recover before installing.");
   }
-  const previous = await exists(manifestPath)
+  let previous = await exists(manifestPath)
     ? JSON.parse(await readFile(manifestPath, "utf8")) : null;
-  if (previous && (![1, 2].includes(previous.version) ||
-      previous.scope !== scope || previous.configPath !== configPath)) {
-    throw new Error("Existing manifest belongs to another scope or unsupported schema");
+  if (previous && (![1, 2].includes(previous.version) || previous.scope !== scope ||
+      typeof previous.configPath !== "string")) {
+    throw new Error(`Existing Apex manifest at ${manifestPath} has an unsupported schema or scope. ` +
+      "Remove it and the files it lists, then retry.");
+  }
+  let relocated = false;
+  if (previous && path.resolve(previous.configPath) !== configPath) {
+    const foreignConfigPath = previous.configPath;
+    previous = await adoptRelocatedManifest(previous);
+    if (!previous) {
+      throw new Error(`Existing Apex manifest at ${manifestPath} belongs to another project path (${foreignConfigPath}). ` +
+        "This usually means installer output was copied or committed from another checkout. " +
+        "Remove the manifest and its listed files, or run uninstall from that original location, then retry.");
+    }
+    relocated = true;
+    console.warn(`Adopted Apex installation from ${foreignConfigPath} into ${configPath}`);
   }
   if (previous && (previous.client ?? "v1") !== client) {
     throw new Error("Changing OpenCode client version requires uninstalling the previous managed installation first");
@@ -83,14 +128,19 @@ async function main() {
   if (found !== undefined && !previous) {
     throw new Error("Apex MCP entry already exists and is not owned by this installer");
   }
-  if (previous && JSON.stringify(found) !== JSON.stringify(previous.server)) {
+  if (previous && found !== undefined && JSON.stringify(found) !== JSON.stringify(previous.server)) {
     throw new Error("Apex MCP entry was manually modified; refusing to overwrite it");
+  }
+  if (previous && found === undefined && !relocated) {
+    throw new Error("Apex MCP entry is missing from the managed config; refusing to overwrite an incomplete installation");
   }
   for (const target of managedPaths) {
     const onDisk = await exists(target);
     if (onDisk && !previous?.owned?.[target]) throw new Error("Unowned Apex destination: " + target);
-    if (!onDisk && previous?.owned?.[target]) throw new Error("Previously managed asset was removed: " + target);
-    if (onDisk && await managedHash(target) !== previous.owned[target]) {
+    if (!onDisk && previous?.owned?.[target] && !(relocated && target === installDir)) {
+      throw new Error("Previously managed asset was removed: " + target);
+    }
+    if (onDisk && await managedHash(target) !== previous.owned[target] && !(relocated && target === installDir)) {
       throw new Error("Managed asset changed since installation: " + target);
     }
   }

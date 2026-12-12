@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { WorkerClient } from './client.mjs';
 import { ApexRPC, empty, searchInput, outlineInput, refactorInput } from './rpc';
 import { sanitizeOverrides } from './engine/settings.mjs';
+import { withApexGuidance } from './agent-guidance.mjs';
 
 const SETTINGS_KEY = 'apex.code.index.settings.v1';
 
@@ -80,6 +81,14 @@ export default Plugin.define({
                 outline: async (input, context) => worker.call('outline', input, context.signal),
                 refactor: async (input, context) => worker.call('refactor', input, context.signal),
             });
+            // Every primary model request sees the same concise routing guidance, so
+            // agents use the maintained index instead of rediscovering the workspace
+            // with broad raw search. Tool choice remains the agent's decision.
+            if (typeof ctx.session.hook === 'function') {
+                await ctx.session.hook('context', request => {
+                    withApexGuidance(request.system);
+                });
+            }
             let lastEvent = 0;
             emitStatus = (status) => {
                 if (Date.now() - lastEvent < 250)

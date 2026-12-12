@@ -45,7 +45,11 @@ async function main() {
   if (!await exists(manifestPath)) throw new Error("No Apex ownership manifest; refusing to delete unmanaged files");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   if (![1, 2].includes(manifest.version) || manifest.scope !== scope ||
-      manifest.configPath !== configPath) throw new Error("Apex manifest scope/version/path mismatch");
+      manifest.configPath !== configPath) {
+    throw new Error(`Apex manifest at ${manifestPath} does not belong to scope "${scope}" and config ${configPath}` +
+      (manifest.configPath ? ` (it records ${manifest.configPath})` : "") +
+      ". Reinstall from this checkout with setup:opencode to re-anchor it, or run uninstall from the original location.");
+  }
   const client = manifest.client ?? "v1";
   if (!["v1", "v2"].includes(client)) throw new Error("Unsupported installed client version");
   if (!await exists(configPath)) throw new Error("Managed OpenCode config is missing; refusing deletion");
