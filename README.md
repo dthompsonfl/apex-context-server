@@ -59,15 +59,32 @@ Use `APEX_CONTEXT_PROJECT_DIR=/path/to/another/project` to target another projec
 
 ### Native V2 plugin (code index and optional embeddings)
 
-OpenCode V2 hosts use the native plugin instead of MCP. It requires Node 22.13+:
+OpenCode V2 hosts use the native plugin instead of MCP. It requires Node 22.13+.
 
 ```bash
 npm run setup:opencode:v2 -- --dry-run
 npm run setup:opencode:v2
-npm run setup:opencode:v2 -- --user   # explicit user scope
+npm run setup:opencode:v2 -- --project /path/to/project   # project-local instead
+npm run setup:opencode:v2 -- --user                       # global, no project migration
 ```
 
-The wrapper installs the nested SDK dependencies when missing and forwards arguments to `opencode/v2/install.mjs`. Once registered, the plugin indexes each workspace automatically, keeps it fresh, and injects concise routing guidance into every session so agents use `apex_search`, `apex_symbol`, `apex_context` and the other Apex tools before broad raw search. Embeddings stay opt-in: configure `APEX_V2_EMBED_*` for a local Ollama or OpenAI-compatible endpoint to enable dense/hybrid retrieval; without one, exact, lexical and compiler-graph search still work. See [the V2 README](opencode/v2/README.md) for settings and the TUI.
+By default the plugin is installed globally: its entry is added to your user
+OpenCode config (`~/.config/opencode/opencode.json` or `opencode.jsonc`,
+honoring `OPENCODE_CONFIG_DIR`). If the current project has an Apex V2 install
+owned by this installer, that project entry is migrated to the global scope
+(the project config is restored and the manifest removed). Use `--project
+<path>` for a project-local install, or `--user` to add the global entry
+without touching a project-local one. The plugin entry points at this
+checkout, so re-run the command after moving it; restart OpenCode after
+installing. The wrapper installs the nested SDK dependencies when missing and
+forwards arguments to `opencode/v2/install.mjs`. Once registered, the plugin
+indexes each workspace automatically, keeps it fresh, and injects concise
+routing guidance into every session so agents use `apex_search`, `apex_symbol`,
+`apex_context` and the other Apex tools before broad raw search. Embeddings
+stay opt-in: configure `APEX_V2_EMBED_*` for a local Ollama or OpenAI-compatible
+endpoint to enable dense/hybrid retrieval; without one, exact, lexical and
+compiler-graph search still work. See [the V2 README](opencode/v2/README.md)
+for settings and the TUI.
 
 ## Tests and reproducible measurements
 

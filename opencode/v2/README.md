@@ -14,11 +14,11 @@ apex-index status                          # standalone CLI: status|refresh|sear
 Then register the plugin in your **user** OpenCode config once, either by running the packaged installer:
 
 ```sh
-node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install --user --dry-run
-node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install --user
+node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install --dry-run
+node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install
 ```
 
-or by adding the package name to `plugins` in `~/.config/opencode/opencode.json`. From a checkout, run `node opencode/v2/install.mjs install --user` instead. `--user` is explicit opt-in; project scope remains the default. Uninstall with the same scope and `uninstall --user`.
+or by adding the package name to `plugins` in `~/.config/opencode/opencode.json`. From a checkout, `npm run setup:opencode:v2` (or `node opencode/v2/install.mjs install`) installs globally by default. If the current project has an Apex V2 install owned by this installer, it is migrated to the global scope (the project config is restored and the manifest removed). Use `install --project /absolute/path/to/project` for a project-local install, or `install --user` to add the global entry without migrating a project-local one. Uninstall with the same scope: `uninstall` (global) or `uninstall --project /absolute/path/to/project`.
 
 ## Automatic indexing by session location
 
@@ -32,7 +32,7 @@ Run from the patched Apex repository, with Node 22.13+ and Git:
 bash opencode/v2/verify-local.sh
 ```
 
-This verifies V1, V2, the pinned SDK and real CLI native tool pipeline. OpenCode 2.4.6 or 2.5.0 must be on PATH (both are verified targets; 2.4.6 is the host used in the staging environment). The first run installs the nested SDK dependencies and generates a lockfile; review/commit that lockfile after the gate passes. No real model credentials or remote inference are needed for engine tests or host smoke. The local authoring environment could not execute the actual host, so complete the real TUI checklist before global enablement. A newer OpenCode version is not automatically certified.
+This verifies V1, V2, the pinned SDK and real CLI native tool pipeline. OpenCode 2.4.6, 2.5.0 or 2.5.1 must be on PATH (all three are verified targets; 2.4.6 is the host used in the staging environment). The first run installs the nested SDK dependencies and generates a lockfile; review/commit that lockfile after the gate passes. No real model credentials or remote inference are needed for engine tests or host smoke. The local authoring environment could not execute the actual host, so complete the real TUI checklist before global enablement. A newer OpenCode version is not automatically certified.
 
 Install into a disposable Git repo first:
 
@@ -41,11 +41,13 @@ node opencode/v2/install.mjs install --project /absolute/path/to/test-project --
 node opencode/v2/install.mjs install --project /absolute/path/to/test-project
 ```
 
-The installer adds only the package's absolute path to `plugins` in the selected `opencode.json` or `opencode.jsonc`. It preserves unrelated comments, settings and entries. It refuses a symlink, duplicate key, divergent owned config or ambiguous dual config files; specify `--config opencode.jsonc` when both exist. `--user` is explicit opt-in for user configuration, not the default. A dry-run does not write files. The installer verifies `opencode --version` unless doing dry-run or uninstall; `--allow-unverified-host` is an explicit override for testing, not a certification. The raw-search guard is dual-format: a V1 named export and a V2 default definition. Do not install a V1-only guard into a V2 host. Restart the OpenCode server after configuration changes. Host plugin authorization may require explicit approval; do not disable policy globally.
+The installer adds only the package's absolute path to `plugins` in the selected `opencode.json` or `opencode.jsonc`. It preserves unrelated comments, settings and entries. It refuses a symlink, duplicate key, divergent owned config or ambiguous dual config files; specify `--config opencode.jsonc` when both exist. Without a scope flag it targets the user config globally; `--project <path>` selects a project-local config, and `--user` is an explicit global install that does not migrate a project-local entry. The default global install migrates an owned project-local entry. A dry-run does not write files. The installer verifies `opencode --version` unless doing dry-run or uninstall; `--allow-unverified-host` is an explicit override for testing, not a certification. The raw-search guard is dual-format: a V1 named export and a V2 default definition. Do not install a V1-only guard into a V2 host. Restart the OpenCode server after configuration changes. Host plugin authorization may require explicit approval; do not disable policy globally.
 
-Uninstall the exact owned entry:
+Uninstall the exact owned entry. Global is the default; add `--project <path>` for a project-local install:
 
 ```sh
+node opencode/v2/install.mjs uninstall --dry-run
+node opencode/v2/install.mjs uninstall
 node opencode/v2/install.mjs uninstall --project /absolute/path/to/test-project --dry-run
 node opencode/v2/install.mjs uninstall --project /absolute/path/to/test-project
 ```

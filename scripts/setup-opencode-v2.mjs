@@ -3,8 +3,10 @@
  * Convenience wrapper for the OpenCode-native V2 plugin installer. Resolves the
  * nested SDK dependencies when needed, then forwards every argument unchanged:
  *
- *   npm run setup:opencode:v2 -- --user --dry-run
- *   npm run setup:opencode:v2 -- uninstall --user
+ *   npm run setup:opencode:v2                     # global install (default)
+ *   npm run setup:opencode:v2 -- --dry-run
+ *   npm run setup:opencode:v2 -- --project /path  # project-local install
+ *   npm run setup:opencode:v2 -- uninstall        # global uninstall
  */
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";

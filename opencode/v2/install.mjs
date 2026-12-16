@@ -18,7 +18,7 @@ catch {
 }
 const manifestName = '.apex-v2-install.json', lockName = '.apex-v2-install.lock';
 const maxBytes = 1024 * 1024;
-const supportedHosts = ['2.4.6', '2.5.0'];
+const supportedHosts = ['2.4.6', '2.5.0', '2.5.1'];
 const own = info => typeof process.getuid !== 'function' || info.uid === process.getuid();
 const exists = async (p) => { try {
     return await lstat(p);
@@ -239,7 +239,9 @@ export async function manage({ directory, plugin, command = 'install', dryRun = 
 }
 async function main() {
     const argv = process.argv.slice(2), command = argv.shift() ?? 'install';
-    let directory = process.cwd(), filename, dryRun = false, unverified = false, scope = false, pluginOptions;
+    let directory = process.cwd(), filename, dryRun = false, unverified = false;
+    let scopeExplicit = false, scope = 'project', pluginOptions;
+    const userConfigDirectory = () => path.resolve(process.env.OPENCODE_CONFIG_DIR ?? path.join(os.homedir(), '.config', 'opencode'));
     while (argv.length) {
         const arg = argv.shift();
         if (arg === '--dry-run')
@@ -255,19 +257,21 @@ async function main() {
                 throw new Error('--options must be a JSON object');
         }
         else if (arg === '--project') {
-            if (scope)
+            if (scopeExplicit)
                 throw new Error('Choose only one scope');
-            scope = true;
+            scopeExplicit = true;
+            scope = 'project';
             const v = argv.shift();
             if (!v)
                 throw new Error('--project requires a path');
             directory = v;
         }
         else if (arg === '--user') {
-            if (scope)
+            if (scopeExplicit)
                 throw new Error('Choose only one scope');
-            scope = true;
-            directory = process.env.OPENCODE_CONFIG_DIR ?? path.join(os.homedir(), '.config', 'opencode');
+            scopeExplicit = true;
+            scope = 'user';
+            directory = userConfigDirectory();
         }
         else if (arg === '--config') {
             filename = argv.shift();
@@ -277,6 +281,12 @@ async function main() {
         else
             throw new Error(`Unknown option ${arg}`);
     }
+    // Global is the default: the plugin should be available to every OpenCode
+    // workspace, not only the directory that happens to contain the checkout.
+    if (!scopeExplicit) {
+        scope = 'user';
+        directory = userConfigDirectory();
+    }
     if (command === 'install' && !dryRun) {
         const rawVersion = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim();
         const version = rawVersion.replace(/^opencode\s+/i, '').replace(/^v/i, '');
@@ -285,7 +295,39 @@ async function main() {
     }
     const plugin = await realpath(fileURLToPath(new URL('.', import.meta.url)));
     const entry = pluginOptions === undefined ? plugin : { package: plugin, options: pluginOptions };
-    console.log(JSON.stringify(await manage({ directory, plugin: entry, command, dryRun, filename }), null, 2));
+    const result = await manage({ directory, plugin: entry, command, dryRun, filename });
+    console.log(JSON.stringify(result, null, 2));
+    // The default global install migrates an owned project-local entry instead
+    // of registering the plugin twice. An explicit --user is additive and leaves
+    // the project entry alone; --project never touches the global config.
+    if (command === 'install' && !dryRun && scope === 'user' && !scopeExplicit) {
+        const projectDirectory = path.resolve(process.cwd());
+        if (projectDirectory !== directory) {
+            const recordFile = await readSafe(path.join(projectDirectory, manifestName), { privateFile: true }).catch(() => null);
+            let owned = false;
+            if (recordFile) {
+                try {
+                    const record = JSON.parse(recordFile.text);
+                    owned = record.version === 1 && record.plugin === plugin && ['opencode.json', 'opencode.jsonc'].includes(record.filename);
+                }
+                catch {
+                    owned = false;
+                }
+            }
+            if (owned) {
+                try {
+                    const removed = await manage({ directory: projectDirectory, plugin: entry, command: 'uninstall' });
+                    if (removed.state === 'uninstalled' || removed.state === 'recovered-uninstall')
+                        console.log(`Removed project-local Apex entry from ${projectDirectory} (migrated to global).`);
+                    else
+                        console.warn(`Project-local Apex install in ${projectDirectory} was not removed (${removed.state}).`);
+                }
+                catch (error) {
+                    console.warn(`Could not remove the project-local Apex entry: ${error.message}`);
+                }
+            }
+        }
+    }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
     main().catch(e => { console.error(String(e.message ?? e)); process.exitCode = 1; });

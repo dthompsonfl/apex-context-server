@@ -26,7 +26,7 @@ try {
     await run('git', ['init', '-q'], env, 10000);
     const version = (await run(cli, ['--version'], env, 10000)).stdout.trim();
     const normalizedVersion = version.replace(/^opencode\s+/i, '').replace(/^v/i, '');
-    assert.ok(['2.4.6', '2.5.0'].includes(normalizedVersion), `Host smoke requires a verified OpenCode host (2.4.6 or 2.5.0), found ${version}`);
+    assert.ok(['2.4.6', '2.5.0', '2.5.1'].includes(normalizedVersion), `Host smoke requires a verified OpenCode host (2.4.6, 2.5.0 or 2.5.1), found ${version}`);
     server = createServer(async (req, res) => {
         try {
             if (req.method === 'GET' && req.url?.endsWith('/models')) {
