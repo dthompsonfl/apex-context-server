@@ -86,6 +86,7 @@ function init(db) {
   PRAGMA user_version=${SCHEMA};`);
 }
 function summarizeError(e) { return redact(String(e?.message ?? e)).slice(0, 250); }
+function skipReason(e) { return redact(String(e?.message ?? e)).slice(0, 200) || 'unknown'; }
 function checkAbort(signal) { signal?.throwIfAborted(); }
 function sourceInput(c) { return `${c.path}\n${c.symbol || ''}\n${c.code}`; }
 function matchExpr(query) { return queryTerms(query).map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR '); }
@@ -218,7 +219,7 @@ export class ApexIndex {
         this.watcher = null;
         this.closed = false;
         this.active = new Set();
-        this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, embeddingDevice: null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null, settings: publicSettings(config), cache: cache ?? undefined };
+        this.s = { root, phase: 'starting', files: 0, chunks: 0, symbols: 0, vectors: 0, discovered: 0, processed: 0, changed: 0, deleted: 0, skipped: 0, skipReasons: {}, parseErrors: 0, fallbackFiles: 0, revision: 'unknown', updatedAt: null, error: null, embedding: config.embed ? 'pending' : 'disabled', embeddingModel: config.embed?.model ?? null, embeddingProfile: config.embed?.profile ?? null, embeddingDevice: null, reranker: config.rerank?.model ?? null, watcher: 'off', lastSearch: null, semantic: config.semantic ? 'pending' : 'disabled', semanticReason: null, edges: 0, lastFullAt: null, paused: false, dirtyFiles: 0, refreshKind: null, settings: publicSettings(config), cache: cache ?? undefined };
         // Parse and policy changes invalidate file records; embedding profiles never mix.
         const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes, lexical: 'porter' }));
         const previous = db.prepare("SELECT value FROM meta WHERE key='parseProfile'").get()?.value;
@@ -476,7 +477,7 @@ export class ApexIndex {
             p = next;
         } return false; };
         const addBudget = (b, l) => { bytes += b; lines += l; if (bytes > this.config.limits.sourceBytes || lines > this.config.limits.lines)
-            throw new Error('Source budget exceeded; index is partial, narrow exclusions'); };
+            throw new Error(`Source budget exceeded (lines ${lines}/${this.config.limits.lines}, bytes ${bytes}/${this.config.limits.sourceBytes}, processed ${processed}); index is partial, narrow exclusions or raise APEX_V2_MAX_LINES/APEX_V2_MAX_SOURCE_BYTES`); };
         // Group writes into one durable commit per batch instead of one fsync per file.
         const BATCH = 64;
         let batch = [];
@@ -493,7 +494,7 @@ export class ApexIndex {
                 addBudget(stored.bytes, stored.lines);
                 processed++;
                 if (processed % 128 === 0) {
-                    this.publish({ processed, changed, deleted, skipped });
+                    this.publish({ processed, changed, deleted, skipped, skipReasons: { ...this.s.skipReasons } });
                     await yieldLoop();
                 }
                 continue;
@@ -510,9 +511,11 @@ export class ApexIndex {
                     deleted++;
                     chunkCount = db.prepare('SELECT count(*) n FROM chunks').get().n;
                 }
+                const reason = skipReason(e);
+                this.s.skipReasons[reason] = (this.s.skipReasons[reason] ?? 0) + 1;
                 skipped++;
                 processed++;
-                this.publish({ processed, deleted, skipped });
+                this.publish({ processed, deleted, skipped, skipReasons: { ...this.s.skipReasons } });
                 continue;
             }
             addBudget(source.bytes, source.lines);
@@ -520,8 +523,9 @@ export class ApexIndex {
                 invalidateSemantic();
                 const parsed = parse(rel, source.raw);
                 const oldChunks = db.prepare('SELECT count(*) n FROM chunks WHERE path=?').get(rel).n;
-                if (chunkCount - oldChunks + parsed.chunks.length > this.config.limits.chunks)
-                    throw new Error('Chunk budget exceeded; index is partial');
+                const nextChunks = chunkCount - oldChunks + parsed.chunks.length;
+                if (nextChunks > this.config.limits.chunks)
+                    throw new Error(`Chunk budget exceeded (${nextChunks}/${this.config.limits.chunks}); index is partial`);
                 batch.push({ rel, source, parsed });
                 chunkCount += parsed.chunks.length - oldChunks;
                 changed++;
@@ -530,13 +534,13 @@ export class ApexIndex {
             }
             processed++;
             if (processed % 16 === 0 || processed === files.length) {
-                this.publish({ processed, changed, deleted, skipped });
+                this.publish({ processed, changed, deleted, skipped, skipReasons: { ...this.s.skipReasons } });
                 await yieldLoop();
             }
         }
         flush();
         this.counts();
-        this.publish({ processed, changed, deleted, skipped, phase: 'lexical-ready', revision: await revision(this.root, signal), updatedAt: new Date().toISOString(), ...(full ? { lastFullAt: new Date().toISOString() } : {}) });
+        this.publish({ processed, changed, deleted, skipped, skipReasons: { ...this.s.skipReasons }, phase: 'lexical-ready', revision: await revision(this.root, signal), updatedAt: new Date().toISOString(), ...(full ? { lastFullAt: new Date().toISOString() } : {}) });
         if (this.config.semantic && !db.prepare("SELECT value FROM meta WHERE key='semanticReady'").get()) {
             this.publish({ phase: 'relationships', semantic: 'building' });
             try {
@@ -573,7 +577,7 @@ export class ApexIndex {
             }
         }
         this.counts();
-        this.publish({ phase: skipped || this.s.parseErrors || this.s.dirtyFiles || ['dirty', 'degraded', 'partial', 'bounded', 'unavailable'].includes(this.s.semantic) ? 'partial' : 'ready', embedding: this.config.embed ? (this.s.embedding === 'over-budget' ? 'over-budget' : 'ready') : 'disabled', updatedAt: new Date().toISOString() });
+        this.publish({ phase: skipped || this.s.parseErrors || this.s.dirtyFiles || ['dirty', 'degraded', 'partial', 'bounded', 'unavailable'].includes(this.s.semantic) ? 'partial' : 'ready', embedding: this.config.embed ? (this.s.embedding === 'over-budget' ? 'over-budget' : 'ready') : 'disabled', skipReasons: { ...this.s.skipReasons }, updatedAt: new Date().toISOString() });
         return this.status();
     }
     async fillVectors(signal) {

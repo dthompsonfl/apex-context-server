@@ -12,6 +12,7 @@ export const APEX_AGENT_GUIDANCE = [
   "- apex_map and apex_outline for repository inventory and structure without reading full source",
   "- apex_refactor for read-only rename planning with definitions, references, importers, tests and risk",
   "Prefer these over broad shell search. Use native read/grep only to verify a specific file after Apex has narrowed it, and always verify cited source before editing.",
+  "If an Apex tool reports a writer/index lock, retry after the index owner finishes; fall back to native tools only after retrying, and say why.",
 ].join("\n");
 
 const GUIDANCE_SOURCE = "apex.code.index";

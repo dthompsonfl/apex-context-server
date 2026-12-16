@@ -54,6 +54,16 @@ node opencode/v2/install.mjs uninstall --project /absolute/path/to/test-project
 
 The manifest is `.apex-v2-install.json` in the config directory (private, no full config contents). The installer restores original bytes only when the config hash matches its own edit. It leaves unmanaged or user-modified config untouched; resolve conflict by removing only the specific Apex path manually. If a crash leaves `.apex-v2-install.lock`, verify its PID is not an active installer before removing that specific lock, then rerun install/uninstall to recover. Do not delete other OpenCode state. For a project repo, consider ignoring the local install manifest and machine-specific plugin path if appropriate.
 
+### Large workspaces, skips and degraded states
+
+The default source budget is 250,000 lines / 64 MiB per workspace. When it is exceeded the index stops and reports `degraded`/`partial` with the usage and limits in the error (for example `lines 263011/250000, bytes 7804814/67108864, processed 575`); raise `APEX_V2_MAX_LINES`/`APEX_V2_MAX_SOURCE_BYTES` or narrow `APEX_V2_EXCLUDE`, then refresh. Hardlinked, symlinked, oversized, binary or unreadable files are skipped and counted in `status().skipReasons` (previously a silent `skipped` count). Semantic graph limits are separate (1800 files / 12 MiB / 60k edges / 900k visits by default); if they bind, the phase can be `partial`/`bounded` while lexical/exact search still works. On CPU-only machines, bounded semantic with lexical search is a reasonable trade-off; raise semantic limits only if you need the compiler graph and can pay the CPU/time.
+
+The installer accepts plugin options with `--options '{"env":{...}}'`; the plugin forwards `APEX_V2_*` values to its worker. The current global installation uses `APEX_V2_MAX_LINES=2000000`, `APEX_V2_MAX_SOURCE_BYTES=67108864`, `APEX_V2_EXCLUDE=.next-e2e,.next-diag,test-results,.kilo`, and semantic limits 5000 files / 64 MiB / 200000 edges / 2000000 visits. These are tuned for large workspaces; the built-in defaults remain conservative. Adjust or remove them per machine/workspace, and restart/reload after changing the global plugin options.
+
+### Global system prompt and no-GPU defaults
+
+The plugin injects `APEX_AGENT_GUIDANCE` into every primary session system prompt, so agents use the Apex tools before broad raw search. The global OpenCode config points at the plugin; restart/reload after updating the checkout. Dense embeddings and reranking are opt-in; the default CPU path uses exact/symbol/lexical/hybrid/graph search with no embedding server and no GPU. The host smoke and the default CPU/no-embedding test cover this.
+
 ## Native usage
 
 | Command | Action |

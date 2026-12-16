@@ -38,8 +38,14 @@ export async function safeRead(root, rel, excludes = [], signal) {
     if (!contains(root, file) || await realpath(file) !== file)
         throw new Error('Noncanonical source path');
     const before = await lstat(file);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > LIMITS.fileBytes)
-        throw new Error('Unsupported file');
+    if (!before.isFile())
+        throw new Error('Unsupported file: not a regular file');
+    if (before.isSymbolicLink())
+        throw new Error('Unsupported file: symbolic link');
+    if (before.nlink !== 1)
+        throw new Error(`Unsupported file: hard link (nlink=${before.nlink})`);
+    if (before.size > LIMITS.fileBytes)
+        throw new Error(`Unsupported file: too large (${before.size} bytes)`);
     const fd = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
         const initial = await fd.stat();

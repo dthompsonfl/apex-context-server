@@ -6,6 +6,7 @@ test('agent guidance lists the Apex tools and is appended exactly once', () => {
     for (const tool of ['apex_search', 'apex_symbol', 'apex_trace', 'apex_impact', 'apex_context', 'apex_map', 'apex_outline', 'apex_refactor']) {
         assert.match(APEX_AGENT_GUIDANCE, new RegExp(tool));
     }
+    assert.match(APEX_AGENT_GUIDANCE, /writer\/index lock/);
     const system = [{ type: 'text', text: 'base instructions' }];
     assert.equal(withApexGuidance(system), system);
     assert.equal(system.length, 2);

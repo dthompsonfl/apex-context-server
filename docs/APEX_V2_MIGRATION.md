@@ -18,7 +18,7 @@ The host plugin and TUI are fully wired: the TUI manages index status, search, o
 | Retrieval | Exact declaration/path, literal punctuation-sensitive search, code-aware FTS5 BM25 (porter-stemmed, so morphological forms match), optional dense retrieval (streamed int8 sketches, IVF candidate index, exact rescore), weighted reciprocal rank fusion, graph expansion, enclosing-symbol context expansion and optional local reranking. Scope filters precede candidate ranking. Source/path/hash checks before return; context character and result limits. |
 | Native OpenCode | Six registered tools, location-scoped RPC, status sidebar/footer, native fullscreen and side panel, search laboratory with lexical/dense/hybrid comparison and source detail, confirmed rebuild and pause/resume controls. Source reviewed against the 2.5.1 SDK, host execution still gated. |
 | Setup | Default global installer (opt-in `--project` for project scope) with migration of an owned project-local entry; JSONC insertion preserving comments and existing settings; ownership/recovery manifest; conflict refusal; exact uninstall when unchanged. |
-| Verification | Sixteen engine/worker/installer tests, synthetic retrieval and 500-file scale benchmarks, syntax checks; `verify-local.sh`, prerequisite doctor, real native agent smoke using isolated loopback model, separate CI workflow. |
+| Verification | Engine/worker/installer tests including budget-usage, skip-reason and default CPU/no-embedding coverage, synthetic retrieval and 500-file scale benchmarks, syntax checks; `verify-local.sh`, prerequisite doctor, real native agent smoke on 2.5.0/2.5.1, separate CI workflow. |
 
 ## Scale measurements (2026-12-11)
 

@@ -115,6 +115,30 @@ test('hardlinks cannot import external content and sensitive filenames stay excl
     await i.refresh();
     assert.equal((await i.search({ query: 'externalSecret', mode: 'symbol' })).results.length, 0);
     assert.equal(i.status().files, 1);
+    assert.equal(i.status().skipped, 1);
+    assert.equal(i.status().skipReasons['Unsupported file: hard link (nlink=2)'], 1);
+});
+test('source budget failure reports usage and limits', async (t) => {
+    const f = await repo(t, { APEX_V2_SEMANTIC: '0', APEX_V2_MAX_CHUNKS: '1000000' });
+    for (let i = 0; i < 30; i++) {
+        const body = Array.from({ length: 10000 }, (_, n) => `export const value${i}_${n} = ${n};`).join('\n');
+        await f.put(`big/${String(i).padStart(2, '0')}.ts`, body + '\n');
+    }
+    const i = await f.open();
+    await assert.rejects(
+        i.refresh(),
+        /Source budget exceeded \(lines \d+\/250000, bytes \d+\/67108864, processed \d+\)/,
+    );
+});
+test('default CPU/no-embedding configuration is ready and searchable', async (t) => {
+    const f = await repo(t);
+    await f.put('src/alpha.ts', 'export const alpha = 1;');
+    const i = await f.open();
+    const s = await i.refresh();
+    assert.equal(s.embedding, 'disabled');
+    assert.equal(s.phase, 'ready');
+    assert.ok(s.files >= 1);
+    assert.ok((await i.search({ query: 'alpha', mode: 'symbol' })).results.length > 0);
 });
 test('installer preserves JSONC comments, existing plugins, dry run and exact rollback', async (t) => {
     const dir = await temp(t), file = path.join(dir, 'opencode.jsonc'), plugin = '/opt/example/apex';
