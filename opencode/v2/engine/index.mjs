@@ -451,6 +451,7 @@ export class ApexIndex {
         const old = new Map(db.prepare('SELECT * FROM files').all().map(f => [f.path, f]));
         const present = new Set(files);
         let bytes = 0, lines = 0, processed = 0, changed = 0, deleted = 0, skipped = 0, chunkCount = this.s.chunks, semanticInvalid = false;
+        this.s.skipReasons = {};
         const invalidateSemantic = () => { if (semanticInvalid)
             return; semanticInvalid = true; this.generation++; transaction(db, () => { db.exec('DELETE FROM edges'); db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); }); this.publish({ semantic: this.config.semantic ? 'pending' : 'disabled', edges: 0 }); };
         this.publish({ phase: 'parsing', discovered: files.length });

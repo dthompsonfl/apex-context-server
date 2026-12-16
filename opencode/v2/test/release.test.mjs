@@ -117,6 +117,14 @@ test('hardlinks cannot import external content and sensitive filenames stay excl
     assert.equal(i.status().files, 1);
     assert.equal(i.status().skipped, 1);
     assert.equal(i.status().skipReasons['Unsupported file: hard link (nlink=2)'], 1);
+    const reasonSum = (s) => Object.values(s.skipReasons).reduce((n, c) => n + c, 0);
+    assert.equal(reasonSum(i.status()), i.status().skipped);
+    await f.put('hard.ts', 'export const hard = 3;');
+    await i.refresh();
+    const after = i.status();
+    assert.equal(after.skipped, 0);
+    assert.deepEqual(after.skipReasons, {});
+    assert.equal(reasonSum(after), after.skipped);
 });
 test('source budget failure reports usage and limits', async (t) => {
     const f = await repo(t, { APEX_V2_SEMANTIC: '0', APEX_V2_MAX_CHUNKS: '1000000' });
