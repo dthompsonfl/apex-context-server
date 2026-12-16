@@ -119,6 +119,7 @@ test('hardlinks cannot import external content and sensitive filenames stay excl
     assert.equal(i.status().skipReasons['Unsupported file: hard link (nlink=2)'], 1);
     const reasonSum = (s) => Object.values(s.skipReasons).reduce((n, c) => n + c, 0);
     assert.equal(reasonSum(i.status()), i.status().skipped);
+    await unlink(path.join(f.root, 'hard.ts'));
     await f.put('hard.ts', 'export const hard = 3;');
     await i.refresh();
     const after = i.status();
