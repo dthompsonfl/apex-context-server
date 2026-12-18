@@ -306,7 +306,12 @@ export default Plugin.define({
                     value: '',
                 });
                 if (!address?.trim() || !same(setupLoc)) return;
-                const base = address.trim().replace(/\/+$/, '');
+                // Accept either a base URL or a full endpoint (e.g. .../v1/embeddings
+                // or .../api/embed); normalise to the scheme+host+port base so the
+                // protocol probe below finds the same service.
+                let input = address.trim().replace(/\/+$/, '');
+                input = input.replace(/\/v1\/embeddings$/, '').replace(/\/api\/embed$/, '').replace(/\/embed$/, '').replace(/\/v1$/, '');
+                const base = input;
                 let apiFormat: 'ollama' | 'openai' | 'tei' = 'ollama';
                 let teiDetected = false;
                 let models: { name: string; size?: string }[] = [];
