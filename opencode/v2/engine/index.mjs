@@ -107,10 +107,31 @@ export function classificationSignature(parsed) {
 function checkAbort(signal) { signal?.throwIfAborted(); }
 function sourceInput(c) { return `${c.path}\n${c.symbol || ''}\n${c.code}`; }
 function matchExpr(query) { return queryTerms(query).map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR '); }
-async function privateDir(base) { await mkdir(base, { recursive: true, mode: 0o700 }); const info = await lstat(base); if (!info.isDirectory() || info.isSymbolicLink() || await realpath(base) !== base)
-    throw new Error('Index directory must be canonical'); if (process.platform !== 'win32' && (info.mode & 0o077))
-    throw new Error('Index directory must be private (0700)'); if (typeof process.getuid === 'function' && info.uid !== process.getuid())
-    throw new Error('Index directory is not owned by the current user'); }
+async function privateDir(base) {
+    let info;
+    try {
+        info = await lstat(base);
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT')
+            throw error;
+        await mkdir(base, { recursive: true, mode: 0o700 });
+        info = await lstat(base);
+    }
+    // A symlinked final component is rejected: the caller named this directory
+    // and a redirect would make the lock/DB target ambiguous. Symlinks in
+    // parent components are normal (macOS /var -> /private/var, some Windows
+    // temp layouts) and are resolved below; the caller uses the canonical path
+    // for the folder, lock and database.
+    if (!info.isDirectory() || info.isSymbolicLink())
+        throw new Error('Index directory must be canonical');
+    const canonical = await realpath(base);
+    if (process.platform !== 'win32' && (info.mode & 0o077))
+        throw new Error('Index directory must be private (0700)');
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid())
+        throw new Error('Index directory is not owned by the current user');
+    return canonical;
+}
 async function acquireLock(lock, root) {
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -169,10 +190,8 @@ export class ApexIndex {
         const info = await lstat(root);
         if (!info.isDirectory())
             throw new Error('Workspace must be a directory');
-        cacheDir = path.resolve(cacheDir);
-        await privateDir(cacheDir);
-        const folder = path.join(cacheDir, sha(root));
-        await privateDir(folder);
+        cacheDir = await privateDir(path.resolve(cacheDir));
+        const folder = await privateDir(path.join(cacheDir, sha(root)));
         if (contains(root, folder))
             throw new Error('Cache cannot be inside indexed workspace');
         // Keep the cache bounded: prune least-recently-used workspace indexes that
@@ -1058,7 +1077,8 @@ export class ApexIndex {
         if (this.config.ann && total >= ANN_MIN_VECTORS) {
             const centroids = this.annCentroids(cfg.profile);
             if (centroids.length) {
-                const probes = nearestCentroids(projectSketch(qSketch, cfg.dimension), centroids, Math.max(4, Math.ceil(centroids.length / 8)));
+                const requested = Number.isInteger(this.config.annProbes) ? this.config.annProbes : Math.max(4, Math.ceil(centroids.length / 8));
+                const probes = nearestCentroids(projectSketch(qSketch, cfg.dimension), centroids, Math.max(1, Math.min(requested, centroids.length)));
                 const rows = db.prepare(`SELECT DISTINCT v.key FROM vector_clusters v JOIN chunks c ON c.embed_key=v.key WHERE v.profile=? AND v.cluster IN (${probes.map(() => '?').join(',')}) AND ${scope}`).all(cfg.profile, ...probes, ...params);
                 const candidates = new Set(rows.map(row => row.key));
                 if (candidates.size >= 32 && candidates.size <= total * 0.6) {

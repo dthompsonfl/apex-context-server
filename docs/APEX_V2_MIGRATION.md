@@ -80,7 +80,7 @@ On top of the historical base above:
 - Reclassify (targeted parser/grammar reclassification that rewrites only changed structures and preserves unchanged chunks/vectors) and reindex (full re-parse with rebuilt semantic/ANN indexes and embedding reuse) are first-class operations with CLI/TUI controls and tests.
 - Model readiness reports configured embedding/reranker models against the loopback endpoint and prints pull/load commands without downloading weights or changing the index; the TUI, CLI and doctor expose it. CPU fallback and no-inference/lexical paths are covered by tests.
 - TLA+ and SystemRDL grammars are loaded and declaration-extracted (generic extraction, not Kilo's per-language queries).
-- A synthetic retrieval smoke gate runs in CI, and the V2 engine job runs on Ubuntu/macOS/Windows with Node 22.13/24; the native-host matrix includes 2.6.3.
+- A synthetic retrieval smoke gate runs in CI, and the V2 engine job runs on Ubuntu/macOS/Windows with current 22.x/24 (22.13+ is required only with SQLite FTS5; some 22.13 builds lack FTS5, so the matrix tests current 22 and 24); the native-host matrix includes 2.6.3.
 - The current suite passes 79/79 (including reclassify/reindex/model-readiness/doctor/TLA-RDL/quality-gate tests), the V2 typecheck is clean, the 2.6.3 host smoke passes, and the global installer dry-run/real install accepts the current host.
 
 These additions are operational/quality work; they do not close Kilo's worktree overlay/ANN scale/provider-breadth differences and do not establish a retrieval-quality win. The full manual TUI checklist for the exact host/build remains the release gate.

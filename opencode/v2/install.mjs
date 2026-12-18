@@ -121,8 +121,12 @@ export async function manage({ directory, plugin, command = 'install', dryRun = 
             return { state: 'would-create-directory', directory, plugin: spec };
         await mkdir(directory, { recursive: true, mode: 0o700 });
     }
+    const initial = await lstat(directory);
+    if (initial.isSymbolicLink())
+        throw new Error('Configuration directory must not be a symbolic link');
+    directory = await realpath(directory);
     const stat = await lstat(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !own(stat) || await realpath(directory) !== directory)
+    if (!stat.isDirectory() || !own(stat))
         throw new Error('Configuration directory must be canonical and owner-controlled');
     const candidates = ['opencode.json', 'opencode.jsonc'];
     const present = [];

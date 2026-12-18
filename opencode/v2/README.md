@@ -26,7 +26,7 @@ Once registered, no manual indexing step is required: for every workspace an Ope
 
 ## Install and validate
 
-Run from the patched Apex repository, with Node 22.13+ and Git:
+Run from the patched Apex repository, with Node 22.13+ that includes SQLite FTS5 and Git (the doctor verifies FTS5; some 22.13 builds lack it, so use a current 22.x or 24):
 
 ```sh
 bash opencode/v2/verify-local.sh
