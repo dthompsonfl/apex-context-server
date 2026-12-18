@@ -49,6 +49,16 @@ test('cache and workspace paths through symlinked parents use canonical paths', 
     assert.equal(again.changed, 0);
     assert.equal(reopened.folder, index.folder);
     assert.equal(reopened.root, f.realRoot);
+
+    // A cache directory that does not exist yet must be created through the
+    // symlinked parent and still recorded under the canonical path.
+    const fresh = path.join(f.link, 'fresh-cache');
+    const created = await f.open({ cacheDir: fresh });
+    t.after(() => created.close());
+    await created.refresh();
+    assert.equal(created.folder, path.join(f.real, 'fresh-cache', sha(f.realRoot)));
+    assert.equal(await realpath(created.folder), created.folder);
+    assert.ok(existsSync(path.join(created.folder, 'index.sqlite')));
 });
 
 test('a symlinked cache directory as the final component is rejected', async (t) => {

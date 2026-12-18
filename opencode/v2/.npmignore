@@ -1,0 +1,4 @@
+# Scratch/probe files and build artifacts must not be published.
+.probe-*.mjs
+*.tgz
+node_modules

@@ -13,13 +13,20 @@
   },
   "files": [
     "*.ts",
-    "*.tsx",
-    "*.mjs",
-    "*.d.mts",
-    "*.sh",
-    "engine",
-    "docs",
-    "README.md"
+      "*.tsx",
+      "*.d.mts",
+      "*.sh",
+      "agent-guidance.mjs",
+      "benchmark.mjs",
+      "cli.mjs",
+      "client.mjs",
+      "doctor.mjs",
+      "host-smoke.mjs",
+      "install.mjs",
+      "scale-benchmark.mjs",
+      "engine",
+      "docs",
+      "README.md"
   ],
   "engines": {
     "node": ">=22.13.0"
