@@ -295,6 +295,71 @@ export default Plugin.define({
                     return '';
                 }
             };
+            const setupEmbeddingServer = async () => {
+                let setupLoc: Location;
+                try { setupLoc = requireLocation(); }
+                catch { context.ui.toast.show({ message: 'Apex session location unavailable' }); return; }
+                const address = await context.ui.dialog.prompt({
+                    title: 'Auto-configure embedding server',
+                    description: 'Enter the base URL of an Ollama, OpenAI-compatible or TEI embedding server. Apex will detect the protocol, model and vector size.',
+                    placeholder: 'http://192.168.50.140/',
+                    value: '',
+                });
+                if (!address?.trim() || !same(setupLoc)) return;
+                const base = address.trim().replace(/\/+$/, '');
+                let apiFormat: 'ollama' | 'openai' | 'tei' = 'ollama';
+                let teiDetected = false;
+                let models: { name: string; size?: string }[] = [];
+                let endpoint = `${base}/api/embed`;
+                try {
+                    const r = await fetch(`${base}/api/tags`);
+                    if (r.ok) {
+                        const j = await r.json() as { models?: { name?: string; model?: string }[] };
+                        models = (j.models ?? []).map((m) => ({ name: m.name ?? m.model ?? '' }));
+                        apiFormat = 'ollama';
+                        endpoint = `${base}/api/embed`;
+                    }
+                } catch { /* try the next protocol */ }
+                if (!models.length) {
+                    try {
+                        const r = await fetch(`${base}/v1/models`);
+                        if (r.ok) {
+                            const j = await r.json() as { data?: { id?: string }[] };
+                            models = (j.data ?? []).map((m) => ({ name: m.id ?? '' }));
+                            apiFormat = 'openai';
+                            endpoint = `${base}/v1/embeddings`;
+                        }
+                    } catch { /* try TEI */ }
+                }
+                if (!models.length && !teiDetected) {
+                    try {
+                        const r = await fetch(`${base}/embed`);
+                        if (r.ok) { apiFormat = 'tei'; teiDetected = true; endpoint = `${base}/embed`; }
+                    } catch { /* no protocol matched */ }
+                }
+                if (!models.length && !teiDetected) {
+                    await context.ui.dialog.alert({ title: 'Auto-configure embedding server', message: `Could not detect an embedding service at ${base}. Enter the model and settings manually in Apex settings.` });
+                    return;
+                }
+                const model = models[0]?.name ?? '';
+                let dimension = await detectDimension(endpoint, model, apiFormat);
+                if (!dimension) {
+                    const entered = await context.ui.dialog.prompt({ title: 'Embedding vector size', description: 'Detection failed; enter the model output size.', placeholder: 'e.g. 768', value: '' });
+                    if (entered === undefined || !entered.trim()) return;
+                    dimension = entered.trim();
+                }
+                const patch: Record<string, string | number | boolean> = {
+                    APEX_V2_EMBED_URL: endpoint,
+                    APEX_V2_EMBED_MODEL: model,
+                    APEX_V2_EMBED_REVISION: model,
+                    APEX_V2_EMBED_DIM: Number(dimension),
+                    APEX_V2_EMBED_API: apiFormat,
+                    APEX_V2_EMBED_BATCH: '16',
+                };
+                await applySetting(patch);
+                context.ui.toast.show({ message: `Embedding configured: ${model} (${apiFormat}, ${dimension} dims)`, variant: 'success' });
+                void sync();
+            };
             const fields: EditableSetting[] = [
                 // Every APEX_V2_* key allowed by engine/settings.mjs must appear here.
                 // Descriptions are written for someone who has never used a code index.
@@ -331,10 +396,15 @@ export default Plugin.define({
             ];
             const action = await context.ui.dialog.select({ title: 'Apex settings', options: [
                     ...fields.map(f => ({ title: f.title, description: `${f.current() || 'unset'} · ${f.description}`, value: f.id })),
+                    { title: 'Auto-configure embedding server', description: 'Enter a base URL (e.g. http://192.168.50.140/); Apex detects the protocol, model and vector size.', value: 'setup' },
                     { title: 'Reset all TUI overrides', description: 'Return to the host/plugin configuration.', value: 'reset' },
                 ] });
             if (!action || !same(loc))
                 return;
+            if (action === 'setup') {
+                await setupEmbeddingServer();
+                return;
+            }
             if (action === 'reset') {
                 try {
                     if (!await context.ui.dialog.confirm({ title: 'Reset Apex settings?', message: 'Removes TUI overrides for this host. Static configuration remains in effect.', label: { confirm: 'Reset', cancel: 'Cancel' } }))
