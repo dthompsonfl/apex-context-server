@@ -32,6 +32,7 @@
     "start": "node dist/index.js",
     "setup:opencode": "node scripts/setup-opencode.mjs",
     "setup:opencode:v2": "node scripts/setup-opencode-v2.mjs",
+    "update:opencode2": "node scripts/update-opencode-v2.mjs",
     "uninstall:opencode": "node scripts/uninstall-opencode.mjs",
     "test": "node --test dist/*.test.js",
     "test:unit": "node --test dist/indexer.test.js",

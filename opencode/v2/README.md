@@ -18,7 +18,11 @@ node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install --dry-run
 node "$(npm root -g)/@vantus/apex-opencode-v2/install.mjs" install
 ```
 
-or by adding the package name to `plugins` in `~/.config/opencode/opencode.json`. From a checkout, `npm run setup:opencode:v2` (or `node opencode/v2/install.mjs install`) installs globally by default. If the current project has an Apex V2 install owned by this installer, it is migrated to the global scope (the project config is restored and the manifest removed). Use `install --project /absolute/path/to/project` for a project-local install, or `install --user` to add the global entry without migrating a project-local one. Uninstall with the same scope: `uninstall` (global) or `uninstall --project /absolute/path/to/project`.
+or by adding the package name to `plugins` in `~/.config/opencode/opencode.json`. From a checkout, `npm run setup:opencode:v2` (or `node opencode/v2/install.mjs install`) installs globally by default. If the current project has an Apex V2 install owned by this installer, it is migrated to the global scope (the project config is restored and the manifest removed). Use `install --project /absolute/path/to/project` for a project-local install, or `install --user` to add the global entry without migration.
+
+### Update the global installation
+
+From a checkout, `npm run update:opencode2` packs `opencode/v2`, installs it globally with npm, moves the managed OpenCode plugin entry to the global package while preserving the current options/env, and verifies the global CLI. The command is idempotent and uses the local tarball (no publish token required). Once the package is published, the registry equivalent is `npm install -g @vantus/apex-opencode-v2@latest`.
 
 ## Automatic indexing by session location
 

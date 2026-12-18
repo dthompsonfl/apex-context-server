@@ -66,6 +66,17 @@ npm run setup:opencode:v2 -- --dry-run
 npm run setup:opencode:v2
 npm run setup:opencode:v2 -- --project /path/to/project   # project-local instead
 npm run setup:opencode:v2 -- --user                       # global, no project migration
+
+Update the global V2 installation from this checkout (packs the package,
+installs it globally with npm, moves the managed OpenCode plugin entry to
+the global package while preserving options/env, and verifies the CLI):
+
+```bash
+npm run update:opencode2
+```
+
+Once the package is published, the registry equivalent is
+`npm install -g @vantus/apex-opencode-v2@latest`.
 ```
 
 By default the plugin is installed globally: its entry is added to your user
