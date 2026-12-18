@@ -47,9 +47,10 @@ export const ApexRPC = Rpc.define({
     methods: {
         status: { input: empty, output: { type: 'object', additionalProperties: true } },
         refresh: { input: empty, output: { type: 'object', additionalProperties: true } },
-        control: { input: { type: 'object', properties: { action: { type: 'string', enum: ['pause', 'resume', 'rebuild', 'refresh'] } }, required: ['action'], additionalProperties: false }, output: { type: 'object', additionalProperties: true } },
+        control: { input: { type: 'object', properties: { action: { type: 'string', enum: ['pause', 'resume', 'rebuild', 'refresh', 'reclassify', 'reindex'] } }, required: ['action'], additionalProperties: false }, output: { type: 'object', additionalProperties: true } },
         settings: { input: settingsInput, output: { type: 'object', additionalProperties: true } },
         models: { input: discoverInput, output: { type: 'object', additionalProperties: true } },
+        modelStatus: { input: empty, output: { type: 'object', additionalProperties: true } },
         probe: { input: probeInput, output: { type: 'object', additionalProperties: true } },
         search: { input: searchInput, output: { type: 'object', additionalProperties: true } },
         outline: { input: outlineInput, output: { type: 'object', additionalProperties: true } },

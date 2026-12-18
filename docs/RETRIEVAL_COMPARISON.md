@@ -13,6 +13,20 @@ claim that can be proven from architecture alone.
 - Apex Code Intelligence V2 in this repository: `opencode/v2/engine/` and the
   native plugin in `opencode/v2/index.ts`.
 
+The reviewed Kilo package is `@kilocode/kilo-indexing` 7.8.40 (MIT). Its
+dependencies include LanceDB 0.26.2, Qdrant 1.17.0, tree-sitter-wasms 0.1.13,
+web-tree-sitter 0.25.10, glob/ignore/minimatch, OpenAI, AWS Bedrock and the
+Kilo gateway. Its search service is vector-only: for a worktree it searches the
+baseline store and the delta overlay in parallel, merges by file path/start/end/
+code, accepts baseline results only when the overlay says they are superseded,
+expands the candidate ceiling to `max(maxResults, min(maxResults * 16, 1000))`,
+and returns the top `maxResults` by score; it requires Indexed/Indexing and a
+ready overlay. Its parser loads per-extension tree-sitter grammars/queries,
+uses capture-based blocks with min/max bounds, splits oversized lines and
+markdown sections, caches failed parsers, and falls back to line chunking; it
+covers ~28 extensions including Scala (Lua-query compatibility), SystemRDL,
+TLA+, embedded templates, Elisp and Elixir.
+
 Both are local-first coding-agent indexes, but they optimize for different
 things.
 
@@ -58,7 +72,7 @@ things.
 
 | Capability | Apex | Kilo Code |
 |---|---|---|
-| Language breadth | TS/JS deep, optional tree-sitter for other languages, heuristic fallback | tree-sitter for ~27 languages |
+| Language breadth | TS/JS deep, tree-sitter for many languages incl. TLA+/SystemRDL/Scala/Elisp/Elixir/embedded templates, generic declarations | tree-sitter for ~28 languages with per-language queries (Scala uses Lua-query compat) |
 | Symbol structure | compiler AST for TS/JS; generic tree-sitter declarations elsewhere | tree-sitter captures and per-language queries |
 | Lexical / BM25 channel | yes (FTS5) | no |
 | Exact symbol and literal channel | yes | no |
@@ -118,21 +132,43 @@ model and equal context budgets, followed by coding-task outcome tests.
 These are integration and retrieval-quality improvements, not a head-to-head
 win over Kilo.
 
+## Follow-ups implemented in Apex from this review
+
+- Reclassify (targeted parser/grammar reclassification that rewrites only
+  changed structures and preserves unchanged chunks/vectors) and reindex
+  (full re-parse with rebuilt semantic/ANN indexes and embedding reuse) are
+  now first-class index operations, with CLI/TUI controls and tests.
+- Model readiness reports configured embedding/reranker models against the
+  loopback endpoint and prints actionable pull/load commands, without
+  downloading weights or changing the index.
+- TLA+ and SystemRDL grammars are loaded and declaration-extracted (generic
+  extraction, not Kilo's per-language queries).
+- The current OpenCode 2.6.3 host is verified by the real native smoke test,
+  and the synthetic retrieval smoke gate runs in CI.
+
+These operational and quality improvements do not close Kilo's worktree
+overlay/ANN scale/provider-breadth differences, and they do not establish a
+retrieval-quality win.
+
 ## Highest-value gaps to close
 
 1. **Vector scale:** IVF is now integrated, but it still needs a 100k+ vector
    recall/latency benchmark and eventually a graph-based index (HNSW) or a
    measured nprobe policy. A workspace above `APEX_V2_MAX_VECTORS` still falls
    out of dense retrieval entirely.
-2. **Language breadth:** the tree-sitter layer is integrated with generic
-   declaration extraction. Per-language queries (and more grammars) would close
-   the precision gap with Kilo's hand-written queries.
+2. **Language breadth:** TLA+ and SystemRDL grammars are now loaded and
+   declaration-extracted, but per-language queries (and more grammars) would
+   close the precision gap with Kilo's hand-written queries.
 3. **Provider breadth:** TEI is added. Hosted providers should remain opt-in
-   only; local-first and loopback-only defaults should not change.
+   only; local-first and loopback-only defaults should not change. Kilo's
+   Bedrock/Kilo-gateway breadth is a deliberate difference, not a missing
+   Apex feature.
 4. **Worktree efficiency:** consider a shared immutable baseline plus authorized
-   per-worktree overlay instead of a full separate index per worktree.
-5. **Independent evaluation:** build a comparison harness against Kilo and
-   native grep/read on the same corpus before making any "best" claim.
+   per-worktree overlay instead of a full separate index per worktree. Apex's
+   isolated stores are safer by default but re-embed/re-index per worktree.
+5. **Independent evaluation:** the synthetic retrieval smoke gate now runs in
+   CI, but a comparison harness against Kilo and native grep/read on the same
+   corpus with fixed judgments is still required before any "best" claim.
 
 ## Non-claims
 

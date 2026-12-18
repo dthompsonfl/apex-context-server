@@ -134,7 +134,7 @@ const modelSize = item => {
  */
 export async function listModels(baseUrl, signal) {
     const base = loopback(baseUrl).replace(/\/+$/, '');
-    const trimmed = base.replace(/\/(?:api\/embed|api\/embeddings|v1\/embeddings|v1\/models|api\/tags|v1)$/, '');
+    const trimmed = base.replace(/\/(?:api\/embed|api\/embeddings|api\/rerank|v1\/embeddings|v1\/rerank|v1\/models|api\/tags|v1|rerank)$/, '');
     const candidates = [...new Set([`${trimmed}/api/tags`, `${trimmed}/v1/models`])];
     const errors = [];
     for (const url of candidates) {
@@ -182,6 +182,54 @@ export async function probeInferenceDevice(baseUrl, signal) {
  * Ask a local embedding endpoint for the output dimension of a model without
  * storing anything. Used by the TUI to fill the dimension field.
  */
+const modelPresent = (configured, names) => names.some(name => name === configured || name === `${configured}:latest` || (configured.endsWith(':latest') && name === configured.slice(0, -7)));
+const modelCommand = (api, model, url = '') => api === 'ollama' || /\/api\/rerank$/.test(url) || /:11434(?:\/|$)/.test(url)
+    ? `ollama pull ${model}`
+    : `Load or start the local server with model ${model} available at ${url || 'the configured loopback endpoint'}`;
+/**
+ * Report whether the configured embedding/reranker models are actually served by
+ * the loopback endpoint, and give actionable download/load commands when they
+ * are not. This is a readiness check, not an index operation: it never starts a
+ * server, downloads weights, or changes the index.
+ */
+export async function modelReadiness(config, { signal } = {}) {
+    const components = [];
+    if (config.embed)
+        components.push({ kind: 'embedding', ...config.embed });
+    if (config.rerank)
+        components.push({ kind: 'reranker', ...config.rerank, api: config.rerank.api ?? (/\/api\/rerank$/.test(config.rerank.url) || /:11434(?:\/|$)/.test(config.rerank.url) ? 'ollama' : 'openai') });
+    if (!components.length)
+        return { configured: false, ready: true, mode: 'lexical', checks: [], missing: [], commands: [], note: 'No embedding or reranker configured. Lexical, exact, literal, compiler-graph and hybrid search work without models or a GPU.' };
+    const checks = [];
+    for (const component of components) {
+        const base = { kind: component.kind, model: component.model, url: component.url, revision: component.revision ?? null, dimension: component.dimension ?? null, api: component.api };
+        try {
+            const listing = await listModels(component.url, signal);
+            const names = listing.models.map(m => m.name);
+            const present = modelPresent(component.model, names);
+            const match = listing.models.find(m => modelPresent(component.model, [m.name]));
+            checks.push({ ...base, present, reachable: true, source: listing.source, size: match?.size, command: modelCommand(component.api, component.model, component.url), note: present ? 'Model is listed by the local endpoint.' : 'Model is not listed by the local endpoint. Load or pull it, or unset the inference setting.', dimensionReady: component.dimension > 0, revisionReady: !component.revision || component.api !== 'ollama' ? 'not-advertised' : 'set' });
+        }
+        catch (error) {
+            checks.push({ ...base, present: false, reachable: false, source: null, size: null, command: modelCommand(component.api, component.model, component.url), error: String(error?.message ?? error).slice(0, 300), note: 'The local inference endpoint is not reachable. Start the server and load or pull the model, or unset the inference setting.', dimensionReady: component.dimension > 0, revisionReady: !component.revision || component.api !== 'ollama' ? 'not-advertised' : 'set' });
+        }
+    }
+    const missing = checks.filter(c => !c.present);
+    const commands = [...new Set(checks.filter(c => !c.present || !c.reachable).map(c => c.command).filter(Boolean))];
+    const ready = checks.every(c => c.present && c.reachable);
+    return {
+        configured: true,
+        ready,
+        mode: config.embed && config.rerank ? 'dense+rerank' : config.embed ? 'dense' : 'rerank',
+        checks,
+        missing: missing.map(c => ({ kind: c.kind, model: c.model, url: c.url, reachable: c.reachable, error: c.error ?? null })),
+        commands,
+        note: ready
+            ? 'Configured models are available on the local endpoint. Lexical and graph search remain available even if a model is later unavailable.'
+            : 'One or more configured models are missing or the local endpoint is unreachable. Install/load the missing models or unset the inference settings; lexical/hybrid search still works without them. CPU fallback applies to inference requests, not to model availability.',
+    };
+}
+
 export async function probeEmbedding({ url, api = 'ollama', model }, signal) {
     if (!model)
         throw new Error('Model is required to probe dimensions');

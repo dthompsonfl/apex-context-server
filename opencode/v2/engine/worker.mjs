@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { ApexIndex } from './index.mjs';
-import { configFromEnv, listModels, probeEmbedding } from './inference.mjs';
+import { configFromEnv, listModels, modelReadiness, probeEmbedding } from './inference.mjs';
 import { configFromOverrides, envWithOverrides, publicSettings } from './settings.mjs';
 import { redact } from './policy.mjs';
 const write = (obj) => { if (!process.stdout.destroyed)
@@ -87,6 +87,9 @@ try {
                     }
                     case 'models':
                         result = await listModels(args?.url, controller.signal);
+                        break;
+                    case 'modelStatus':
+                        result = await modelReadiness(configFromEnv(envWithOverrides(process.env, activeOverrides)), controller.signal);
                         break;
                     case 'probe':
                         result = await probeEmbedding(args ?? {}, controller.signal);

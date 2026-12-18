@@ -2,9 +2,14 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parserVersion } from './engine/parser.mjs';
-import { configFromEnv, probeInferenceDevice } from './engine/inference.mjs';
+import { configFromEnv, modelReadiness, probeInferenceDevice } from './engine/inference.mjs';
 const require = createRequire(import.meta.url);
+export const SUPPORTED_HOSTS = ['2.4.6', '2.5.0', '2.5.1', '2.6.3'];
+export function isSupportedHost(version) { return SUPPORTED_HOSTS.includes(version); }
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 const checks = [];
 function check(name, fn, required = true) { try {
     checks.push({ name, ok: true, detail: fn(), required });
@@ -32,8 +37,8 @@ finally {
 } });
 check('TypeScript parser', () => { if (!parserVersion.startsWith('typescript-'))
     throw new Error('Install root dependencies'); return parserVersion; });
-check('OpenCode host', () => { const raw = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim(); const v = raw.replace(/^opencode\s+/i, '').replace(/^v/i, ''); if (!['2.4.6', '2.5.0'].includes(v))
-    throw new Error(`Found ${raw}; verified targets are 2.4.6 and 2.5.0`); return raw; });
+check('OpenCode host', () => { const raw = execFileSync('opencode', ['--version'], { encoding: 'utf8', timeout: 10000 }).trim(); const v = raw.replace(/^opencode\s+/i, '').replace(/^v/i, ''); if (!isSupportedHost(v))
+        throw new Error(`Found ${raw}; verified targets are ${SUPPORTED_HOSTS.join(' or ')}`); return raw; });
 check('OpenCode SDK resolvable', () => import.meta.resolve('@opencode/plugin'));
 check('OpenTUI resolvable', () => require.resolve('@opentui/solid'));
 try {
@@ -54,6 +59,11 @@ try {
 catch (error) {
     checks.push({ name: 'Inference configuration', ok: false, detail: String(error?.message ?? error).slice(0, 300), required: true });
 }
-console.log(JSON.stringify({ ok: checks.every(c => c.ok || !c.required), checks, note: 'Doctor checks prerequisites, not real native tool/TUI behavior.' }, null, 2));
+let models = { configured: false, ready: true, mode: 'lexical', note: 'No embedding or reranker configured.' };
+try { models = await modelReadiness(configFromEnv()); }
+catch (error) { models = { configured: false, ready: false, error: String(error?.message ?? error).slice(0, 300) }; }
+checks.push({ name: 'Model readiness (optional)', ok: !models.configured || models.ready, required: false, detail: models.configured ? (models.ready ? 'Configured models are available.' : `Missing/unreachable: ${(models.missing ?? []).map(m => `${m.kind}:${m.model}`).join(', ')}${(models.commands ?? []).length ? `; commands: ${models.commands.join(' | ')}` : ''}`) : 'not configured; lexical-only', models });
+console.log(JSON.stringify({ ok: checks.every(c => c.ok || !c.required), checks, models, note: 'Doctor checks prerequisites, not real native tool/TUI behavior.' }, null, 2));
 if (checks.some(c => !c.ok && c.required))
     process.exitCode = 1;
+}

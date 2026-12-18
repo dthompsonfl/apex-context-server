@@ -76,6 +76,7 @@ export default Plugin.define({
                     return result;
                 },
                 models: async (input, context) => worker.call('models', input, context.signal),
+                modelStatus: async (_input, context) => worker.call('modelStatus', {}, context.signal),
                 probe: async (input, context) => worker.call('probe', input, context.signal),
                 search: async (input, context) => worker.call('search', input, context.signal),
                 outline: async (input, context) => worker.call('outline', input, context.signal),

@@ -610,7 +610,7 @@ export default Plugin.define({
             }
             context.ui.toast.show({ message: 'Apex search policy saved' });
         };
-        const control = async (action: 'pause' | 'resume' | 'rebuild' | 'refresh') => {
+        const control = async (action: 'pause' | 'resume' | 'rebuild' | 'refresh' | 'reclassify' | 'reindex') => {
             try {
                 const loc = requireLocation();
                 if (action === 'rebuild' && !await context.ui.dialog.confirm({ title: 'Rebuild this workspace index?', message: 'Deletes only this Apex V2 index and its local embeddings, then reindexes. Source files and V1 data are unchanged.', label: { confirm: 'Rebuild', cancel: 'Cancel' } }))
@@ -698,6 +698,30 @@ export default Plugin.define({
                     await context.ui.dialog.alert({ title: 'Apex outline', message: 'Outline unavailable. Refresh the index and retry.' });
             }
         };
+        const showModelStatus = async () => {
+            let loc: Location;
+            try {
+                loc = requireLocation();
+            }
+            catch {
+                context.ui.toast.show({ message: 'Apex session location unavailable' });
+                return;
+            }
+            try {
+                const r = await api().modelStatus({}, options(loc, 30000)) as { configured?: boolean; ready?: boolean; mode?: string; checks?: { kind: string; model: string; url: string; present: boolean; reachable: boolean }[]; commands?: string[]; note?: string };
+                const lines = [
+                    r.configured ? `Mode: ${r.mode ?? 'unknown'}` : 'Mode: lexical (no inference configured)',
+                    ...(r.checks ?? []).map(c => `${c.present ? 'OK' : 'MISSING'} ${c.kind}: ${c.model} at ${c.url}${c.reachable ? '' : ' (endpoint unreachable)'}`),
+                    ...(r.commands ?? []).map(c => `$ ${c}`),
+                    r.note ?? '',
+                ].filter(Boolean);
+                await context.ui.dialog.alert({ title: 'Apex model readiness', message: lines.join('\n') });
+            }
+            catch {
+                if (same(loc))
+                    await context.ui.dialog.alert({ title: 'Apex model readiness', message: 'Model readiness unavailable. Check the index status and retry.' });
+            }
+        };
         const menu = async () => {
             const loc = location();
             if (!loc)
@@ -709,6 +733,9 @@ export default Plugin.define({
                     { title: 'Search policy', value: 'policy' },
                     { title: 'Outline file or workspace', value: 'outline' },
                     { title: 'Index and inference settings', value: 'settings' },
+                    { title: 'Model readiness / download', value: 'models' },
+                    { title: 'Reclassify changed parsers', value: 'reclassify', description: 'Re-run parser/grammar classification and reprocess only files whose structure changed. Preserves unchanged chunks/vectors.' },
+                    { title: 'Reindex workspace (rebuild derived indexes)', value: 'reindex', description: 'Force a full re-parse and rebuild semantic/ANN indexes, reusing embeddings for unchanged chunks.' },
                     { title: 'Refresh index (full rescan)', value: 'refresh', disabled: s.paused },
                     { title: 'Pause background indexing', value: 'pause', disabled: s.paused },
                     { title: 'Resume and reconcile', value: 'resume', disabled: !s.paused },
@@ -724,6 +751,10 @@ export default Plugin.define({
                 await outline();
             else if (action === 'settings')
                 await settingsEditor();
+            else if (action === 'models')
+                await showModelStatus();
+            else if (action === 'reclassify' || action === 'reindex')
+                await control(action);
             else if (action === 'overview')
                 await context.ui.dialog.alert({ title: 'Apex diagnostics', message: [compact(s), ...diagnostic(s), searchSummary(searchPrefs())].join('\n') });
             else if (action === 'pause' || action === 'resume' || action === 'rebuild' || action === 'refresh')
@@ -737,6 +768,9 @@ export default Plugin.define({
                 { id: 'apex.settings', title: 'Apex index and inference settings', group: 'Apex', palette: true, slash: { name: 'apex-settings' }, run: settingsEditor },
                 { id: 'apex.policy', title: 'Apex search policy', group: 'Apex', palette: true, slash: { name: 'apex-policy' }, run: searchPolicy },
                 { id: 'apex.refresh', title: 'Refresh Apex index', group: 'Apex', palette: true, slash: { name: 'apex-refresh' }, run: () => control('refresh') },
+                { id: 'apex.models', title: 'Apex model readiness / download', group: 'Apex', palette: true, slash: { name: 'apex-models' }, run: showModelStatus },
+                { id: 'apex.reclassify', title: 'Reclassify Apex index', group: 'Apex', palette: true, slash: { name: 'apex-reclassify' }, run: () => control('reclassify') },
+                { id: 'apex.reindex', title: 'Reindex Apex workspace', group: 'Apex', palette: true, slash: { name: 'apex-reindex' }, run: () => control('reindex') },
                 { id: 'apex.search', title: 'Search Apex index', group: 'Apex', palette: true, slash: { name: 'apex-search' }, run: search },
                 { id: 'apex.outline', title: 'Outline Apex index', group: 'Apex', palette: true, slash: { name: 'apex-outline' }, run: outline },
                 { id: 'apex.close', title: 'Close Apex index panel', group: 'Apex', palette: true, slash: { name: 'apex-index-close' }, run: () => context.ui.panel.close() },

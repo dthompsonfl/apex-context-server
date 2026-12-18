@@ -32,7 +32,7 @@ Run from the patched Apex repository, with Node 22.13+ and Git:
 bash opencode/v2/verify-local.sh
 ```
 
-This verifies V1, V2, the pinned SDK and real CLI native tool pipeline. OpenCode 2.4.6, 2.5.0 or 2.5.1 must be on PATH (all three are verified targets; 2.4.6 is the host used in the staging environment). The first run installs the nested SDK dependencies and generates a lockfile; review/commit that lockfile after the gate passes. No real model credentials or remote inference are needed for engine tests or host smoke. The local authoring environment could not execute the actual host, so complete the real TUI checklist before global enablement. A newer OpenCode version is not automatically certified.
+This verifies V1, V2, the pinned SDK and real CLI native tool pipeline. OpenCode 2.4.6, 2.5.0, 2.5.1 or 2.6.3 must be on PATH (all four are verified targets; 2.4.6 is the host used in the staging environment, and 2.6.3 is the current host verified by the native tool smoke). The first run installs the nested SDK dependencies and generates a lockfile; review/commit that lockfile after the gate passes. No real model credentials or remote inference are needed for engine tests or host smoke. The real native `apex_symbol`/`apex_context` pipeline is verified by `host-smoke.mjs` on the supported hosts; complete the full manual TUI checklist for the exact host/build before global enablement. A newer OpenCode version is not automatically certified.
 
 Install into a disposable Git repo first:
 
@@ -64,6 +64,19 @@ The installer accepts plugin options with `--options '{"env":{...}}'`; the plugi
 
 The plugin injects `APEX_AGENT_GUIDANCE` into every primary session system prompt, so agents use the Apex tools before broad raw search. The global OpenCode config points at the plugin; restart/reload after updating the checkout. Dense embeddings and reranking are opt-in; the default CPU path uses exact/symbol/lexical/hybrid/graph search with no embedding server and no GPU. The host smoke and the default CPU/no-embedding test cover this.
 
+### Model readiness, reclassify and reindex
+
+`node opencode/v2/cli.mjs models` (or the installed `apex-index models`) checks whether configured embedding/reranker models are listed by the loopback endpoint and prints actionable commands (`ollama pull <model>`, or load/start the model on the local server) when one is missing or the endpoint is unreachable. `/apex-models` or `/apex-controls > Model readiness / download` shows the same in the TUI. `node opencode/v2/doctor.mjs` includes an optional model-readiness check; missing optional models do not fail the doctor because lexical/hybrid/graph search remains available, while the `models` command exits nonzero when configured models are missing. Apex never downloads weights or starts a server during the check. CPU fallback: `APEX_V2_INFER_FALLBACK=cpu` retries one failed/timed-out Ollama GPU request with `num_gpu: 0` and reports the fallback; `APEX_V2_INFER_DEVICE=cpu` forces CPU; no inference configured is the default CPU/lexical path. The inference tests cover the retry, abort and no-retry boundaries.
+
+Index operations are distinct:
+
+- **Refresh** reconciles dirty/full changes.
+- **Reclassify** re-reads every eligible file, re-runs parser/grammar detection and rewrites only records whose content hash or parsed structure changed. Unchanged chunks keep their embeddings; semantic edges are recompiled when anything changed; an optional prefix limits the scan. It reports reclassified/unchanged/deleted/skipped and `lastReclassifyAt`. Use it after installing a grammar, bumping a parser profile, or repairing a partial derived index.
+- **Reindex** forces a full re-parse and rebuilds semantic/ANN derived indexes, reusing embeddings for unchanged chunks. It records `reindexedAt`/`lastFullAt`. Use it when semantic/ANN integrity is suspect.
+- **Rebuild** deletes only this workspace's derived index/vectors and reindexes from source; it never touches source or V1.
+
+CLI: `node opencode/v2/cli.mjs reclassify [root] [prefix]` and `node opencode/v2/cli.mjs reindex [root]`. TUI: `/apex-reclassify`, `/apex-reindex`, or the `/apex-controls` menu. Rebuild/reindex refuse while searches are active; one writer owns a workspace.
+
 ## Native usage
 
 | Command | Action |
@@ -71,7 +84,10 @@ The plugin injects `APEX_AGENT_GUIDANCE` into every primary session system promp
 | `/indexing` (`/apex-indexing`) | Native fullscreen status panel in a session; menu fallback outside a session |
 | `/apex-index-toggle` | Open index side panel |
 | `/apex-index-close` | Close this plugin's panel |
-| `/apex-controls` | Overview, diagnostics, search, policy, outline, settings, refresh, pause, resume, confirmed rebuild |
+| `/apex-controls` | Overview, diagnostics, search, policy, outline, settings, model readiness/download, reclassify, reindex, refresh, pause, resume, confirmed rebuild |
+| `/apex-models` | Model readiness, missing-model download/load commands and CPU/lexical fallback notes |
+| `/apex-reclassify` | Re-run parser/grammar classification and reprocess only changed structures |
+| `/apex-reindex` | Force a full re-parse and rebuild semantic/ANN derived indexes |
 | `/apex-settings` | Edit index and inference settings (watcher cadence, compiler graph, exclusions, embeddings, reranker, budgets) |
 | `/apex-policy` | Default search modes, scope, limit, response budget and graph depth |
 | `/apex-refresh` | Request a full reconciliation |
@@ -102,6 +118,9 @@ node opencode/v2/cli.mjs search /absolute/path/to/project 'validateSession' impa
 node opencode/v2/cli.mjs map /absolute/path/to/project
 node opencode/v2/cli.mjs outline /absolute/path/to/project src/indexer.ts
 node opencode/v2/cli.mjs refactor /absolute/path/to/project validateSession
+node opencode/v2/cli.mjs models
+node opencode/v2/cli.mjs reclassify /absolute/path/to/project src
+node opencode/v2/cli.mjs reindex /absolute/path/to/project
 ```
 
 `status` opens the stored database without refreshing; startup status is not a claim of freshness. All other standalone commands reconcile first. Git-tracked files and nonignored untracked files are eligible unless excluded. Subdirectory launch does not expand the authorized root to a parent repository. Symlinks, hardlinks, sensitive names, binary files, oversized files and out-of-scope paths are rejected.

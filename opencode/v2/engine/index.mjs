@@ -78,6 +78,7 @@ function init(db) {
   CREATE TABLE IF NOT EXISTS edges(source TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,source_line INTEGER NOT NULL,target TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,target_line INTEGER NOT NULL,symbol TEXT NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(source,source_line,target,target_line,symbol,kind));
   CREATE INDEX IF NOT EXISTS edge_target ON edges(target,target_line);
   CREATE TABLE IF NOT EXISTS dirty(path TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS fileSignatures(path TEXT PRIMARY KEY, signature TEXT NOT NULL, updatedAt TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS embeddings(profile TEXT NOT NULL,key TEXT NOT NULL,vector BLOB NOT NULL,sketch BLOB NOT NULL,PRIMARY KEY(profile,key));
   CREATE TABLE IF NOT EXISTS vector_centroids(profile TEXT NOT NULL,id INTEGER NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(profile,id));
   CREATE TABLE IF NOT EXISTS vector_clusters(profile TEXT NOT NULL,key TEXT NOT NULL,cluster INTEGER NOT NULL,PRIMARY KEY(profile,key));
@@ -87,6 +88,22 @@ function init(db) {
 }
 function summarizeError(e) { return redact(String(e?.message ?? e)).slice(0, 250); }
 function skipReason(e) { return redact(String(e?.message ?? e)).slice(0, 200) || 'unknown'; }
+/**
+ * A cheap fingerprint of the parsed structure (not the source text): parser,
+ * diagnostics, symbol table, chunk boundaries/kinds and imports. Content edits
+ * are caught by the file hash; this catches parser/grammar/chunking changes for
+ * unchanged text, such as installing a grammar or bumping a parser profile.
+ */
+export function classificationSignature(parsed) {
+    return sha(JSON.stringify({
+        parserVersion,
+        parser: parsed.parser,
+        parseErrors: parsed.parseErrors,
+        symbols: parsed.symbols.map(s => [s.name, s.qualified, s.kind, s.start, s.end]),
+        chunks: parsed.chunks.map(c => [c.start, c.end, c.symbol, c.kind, c.truncated]),
+        imports: parsed.imports,
+    }));
+}
 function checkAbort(signal) { signal?.throwIfAborted(); }
 function sourceInput(c) { return `${c.path}\n${c.symbol || ''}\n${c.code}`; }
 function matchExpr(query) { return queryTerms(query).map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR '); }
@@ -224,7 +241,7 @@ export class ApexIndex {
         const profile = sha(JSON.stringify({ parserVersion, schema: SCHEMA, policy: 2, excludes: config.excludes, lexical: 'porter' }));
         const previous = db.prepare("SELECT value FROM meta WHERE key='parseProfile'").get()?.value;
         if (previous !== profile)
-            transaction(db, () => { db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids;DELETE FROM dirty;DELETE FROM edges'); db.prepare("INSERT OR REPLACE INTO meta VALUES('parseProfile',?)").run(profile); db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
+            transaction(db, () => { db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids;DELETE FROM dirty;DELETE FROM edges;DELETE FROM fileSignatures'); db.prepare("INSERT OR REPLACE INTO meta VALUES('parseProfile',?)").run(profile); db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
         if (config.embed) {
             db.prepare('DELETE FROM embeddings WHERE profile<>?').run(config.embed.profile);
             db.prepare('DELETE FROM vector_clusters WHERE profile<>?').run(config.embed.profile);
@@ -373,7 +390,7 @@ export class ApexIndex {
     async controlInternal(action) {
         if (this.closed)
             throw new Error('Index closed');
-        if (!['pause', 'resume', 'rebuild', 'refresh'].includes(action))
+        if (!['pause', 'resume', 'rebuild', 'refresh', 'reclassify', 'reindex'].includes(action))
             throw new Error('Invalid index action');
         if (action === 'pause') {
             this.paused = true;
@@ -404,19 +421,44 @@ export class ApexIndex {
                 throw new Error('Wait for active searches before rebuilding');
             }
             this.generation++;
-            transaction(this.db, () => { this.db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM edges;DELETE FROM dirty;DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids'); this.db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
+            transaction(this.db, () => { this.db.exec('DELETE FROM lexical;DELETE FROM files;DELETE FROM edges;DELETE FROM dirty;DELETE FROM embeddings;DELETE FROM vector_clusters;DELETE FROM vector_centroids;DELETE FROM fileSignatures'); this.db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
             this.counts();
             this.paused = false;
             this.publish({ phase: 'starting', paused: false, semantic: this.config.semantic ? 'pending' : 'disabled', semanticReason: null, embedding: this.config.embed ? 'pending' : 'disabled', updatedAt: null, lastFullAt: null });
             this.refresh({ full: true, queue: true }).catch(() => { });
             return this.status();
         }
+        if (action === 'reindex') {
+            this.paused = true;
+            this.rerun = false;
+            clearTimeout(this.debounce);
+            this.refreshController?.abort(new Error('Index reindexing'));
+            await this.pending?.catch(() => { });
+            if (this.active.size) {
+                this.paused = false;
+                this.publish({ paused: false, phase: 'dirty' });
+                throw new Error('Wait for active searches before reindexing');
+            }
+            transaction(this.db, () => { this.db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
+            this.paused = false;
+            this.publish({ phase: 'reindexing', paused: false, refreshKind: 'reindex', semantic: this.config.semantic ? 'pending' : 'disabled', semanticReason: null, embedding: this.config.embed ? 'pending' : 'disabled', updatedAt: null, lastFullAt: null });
+            await this.refresh({ full: true });
+            this.publish({ refreshKind: 'reindex', reindexedAt: new Date().toISOString() });
+            return this.status();
+        }
+        if (action === 'reclassify') {
+            if (this.paused)
+                throw new Error('Index is paused; resume before reclassifying');
+            if (this.pending)
+                throw new Error('An index refresh is still running; wait for it to finish');
+            return await this.reclassify();
+        }
         if (this.paused)
             throw new Error('Index is paused; resume before refreshing');
         this.refresh({ full: true, queue: true }).catch(() => { });
         return this.status();
     }
-    removeFile(rel) { this.db.prepare('DELETE FROM lexical WHERE rowid IN (SELECT rowid FROM chunks WHERE path=?)').run(rel); this.db.prepare('DELETE FROM files WHERE path=?').run(rel); }
+    removeFile(rel) { this.db.prepare('DELETE FROM lexical WHERE rowid IN (SELECT rowid FROM chunks WHERE path=?)').run(rel); this.db.prepare('DELETE FROM files WHERE path=?').run(rel); this.db.prepare('DELETE FROM fileSignatures WHERE path=?').run(rel); }
     writeFile(rel, source, parsed) {
         transaction(this.db, () => this.writeFileRecords(rel, source, parsed));
     }
@@ -436,6 +478,7 @@ export class ApexIndex {
             symbol.run(rel, s.name, s.qualified, s.kind, s.start, s.end);
         for (const spec of parsed.imports)
             imp.run(rel, spec, importBase(rel, spec));
+        db.prepare('INSERT OR REPLACE INTO fileSignatures VALUES(?,?,?)').run(rel, classificationSignature(parsed), new Date().toISOString());
     }
     async reconcile(signal, full = true) {
         const db = this.db;
@@ -579,6 +622,149 @@ export class ApexIndex {
         }
         this.counts();
         this.publish({ phase: skipped || this.s.parseErrors || this.s.dirtyFiles || ['dirty', 'degraded', 'partial', 'bounded', 'unavailable'].includes(this.s.semantic) ? 'partial' : 'ready', embedding: this.config.embed ? (this.s.embedding === 'over-budget' ? 'over-budget' : 'ready') : 'disabled', skipReasons: { ...this.s.skipReasons }, updatedAt: new Date().toISOString() });
+        return this.status();
+    }
+    /**
+     * Reclassify: re-read every eligible file, re-run parser/grammar detection,
+     * and rewrite only records whose content hash or parsed structure changed.
+     * Unchanged chunks keep their embeddings; semantic edges are rebuilt when
+     * anything changed. This is the targeted operation for installing a grammar,
+     * bumping a parser profile, or repairing a partial derived index.
+     */
+    async reclassify({ prefix = null } = {}, signal = this.controller.signal) {
+        if (this.closed)
+            throw new Error('Index closed');
+        if (this.paused)
+            throw new Error('Index is paused; resume before reclassifying');
+        if (this.pending)
+            throw new Error('An index refresh is still running; wait for it to finish');
+        const scope = prefix ? validatePrefix(String(prefix)) : null;
+        const inside = p => !scope || p === scope || p.startsWith(scope + '/');
+        this.s.skipReasons = {};
+        this.publish({ phase: 'reclassifying', refreshKind: 'reclassify', error: null, processed: 0, discovered: 0, changed: 0, deleted: 0, skipped: 0, reclassified: 0, unchanged: 0, skipReasons: {} });
+        const files = (await discover(this.root, this.config.excludes, signal)).filter(inside);
+        this.publish({ discovered: files.length });
+        const old = new Map(this.db.prepare('SELECT * FROM files').all().map(f => [f.path, f]));
+        const signatures = new Map(this.db.prepare('SELECT path,signature FROM fileSignatures').all().map(r => [r.path, r.signature]));
+        const present = new Set(files);
+        let processed = 0, changed = 0, deleted = 0, skipped = 0, reclassified = 0, unchanged = 0;
+        const invalidateSemantic = () => { this.generation++; transaction(this.db, () => { this.db.exec('DELETE FROM edges'); this.db.prepare("DELETE FROM meta WHERE key='semanticReady'").run(); }); this.publish({ semantic: this.config.semantic ? 'pending' : 'disabled', edges: 0 }); };
+        const gone = [...old.keys()].filter(p => inside(p) && !present.has(p));
+        if (gone.length)
+            invalidateSemantic();
+        transaction(this.db, () => { for (const p of gone) { this.removeFile(p); old.delete(p); deleted++; } });
+        const BATCH = 64;
+        let batch = [];
+        const flush = () => { if (!batch.length) return; const pending = batch; batch = []; transaction(this.db, () => { for (const item of pending) this.writeFileRecords(item.rel, item.source, item.parsed); }); };
+        for (const rel of files) {
+            checkAbort(signal);
+            let source;
+            try {
+                source = await safeRead(this.root, rel, this.config.excludes, signal);
+            }
+            catch (e) {
+                checkAbort(signal);
+                if (old.has(rel)) {
+                    invalidateSemantic();
+                    transaction(this.db, () => this.removeFile(rel));
+                    old.delete(rel);
+                    deleted++;
+                }
+                const reason = skipReason(e);
+                this.s.skipReasons[reason] = (this.s.skipReasons[reason] ?? 0) + 1;
+                skipped++; processed++;
+                this.publish({ processed, changed, deleted, skipped, reclassified, unchanged, skipReasons: { ...this.s.skipReasons } });
+                continue;
+            }
+            const previous = old.get(rel);
+            const parsed = parse(rel, source.raw);
+            const signature = classificationSignature(parsed);
+            if (previous && previous.hash === source.hash && signatures.get(rel) === signature) {
+                unchanged++; processed++;
+                if (processed % 256 === 0) {
+                    this.publish({ processed, changed, deleted, skipped, reclassified, unchanged, skipReasons: { ...this.s.skipReasons } });
+                    await yieldLoop();
+                }
+                continue;
+            }
+            if (previous)
+                invalidateSemantic();
+            batch.push({ rel, source, parsed });
+            old.set(rel, { ...previous, hash: source.hash, bytes: source.bytes, lines: source.lines, parser: parsed.parser, errors: parsed.parseErrors });
+            changed++; reclassified++;
+            if (batch.length >= BATCH)
+                flush();
+            processed++;
+            if (processed % 16 === 0 || processed === files.length) {
+                this.publish({ processed, changed, deleted, skipped, reclassified, unchanged, skipReasons: { ...this.s.skipReasons } });
+                await yieldLoop();
+            }
+        }
+        flush();
+        this.counts();
+        if (this.config.semantic && (reclassified > 0 || !this.db.prepare("SELECT value FROM meta WHERE key='semanticReady'").get())) {
+            this.publish({ semantic: 'building' });
+            try {
+                const result = await compileRelationships(this.root, this.db.prepare('SELECT path,hash,bytes FROM files ORDER BY path').all(), this.config.excludes, signal, this.config.semanticLimits);
+                checkAbort(signal);
+                transaction(this.db, () => {
+                    this.db.exec('DELETE FROM edges');
+                    const insert = this.db.prepare('INSERT OR IGNORE INTO edges VALUES(?,?,?,?,?,?)');
+                    for (const e of result.edges)
+                        insert.run(e.from, e.fromLine, e.to, e.toLine, e.symbol, e.kind);
+                    if (['ready', 'partial', 'bounded', 'unavailable'].includes(result.state))
+                        this.db.prepare("INSERT OR REPLACE INTO meta VALUES('semanticReady',?)").run(JSON.stringify({ state: result.state, reason: result.reason }));
+                });
+                this.generation++;
+                this.counts();
+                this.publish({ semantic: result.state, semanticReason: result.reason ?? null });
+                if (result.state === 'dirty')
+                    this.fullRequested = true;
+            }
+            catch (e) {
+                checkAbort(signal);
+                this.publish({ semantic: 'degraded', semanticReason: summarizeError(e) });
+            }
+        }
+        else if (this.config.semantic) {
+            const stored = JSON.parse(this.db.prepare("SELECT value FROM meta WHERE key='semanticReady'").get().value);
+            this.publish({ semantic: stored.state, semanticReason: stored.reason });
+        }
+        if (this.config.embed) {
+            try {
+                await this.fillVectors(signal);
+                await this.ensureAnn(signal);
+            }
+            catch (e) {
+                checkAbort(signal);
+                this.counts();
+                this.publish({ embedding: 'degraded', phase: 'degraded', error: summarizeError(e) });
+                return this.status();
+            }
+        }
+        this.counts();
+        const now = new Date().toISOString();
+        const phase = skipped || this.s.parseErrors || this.s.dirtyFiles || ['dirty', 'degraded', 'partial', 'bounded', 'unavailable'].includes(this.s.semantic) ? 'partial' : 'ready';
+        this.publish({ phase, embedding: this.config.embed ? (this.s.embedding === 'over-budget' ? 'over-budget' : 'ready') : 'disabled', skipReasons: { ...this.s.skipReasons }, updatedAt: now, lastReclassifyAt: now, discovered: files.length, processed, changed, deleted, skipped, reclassified, unchanged, refreshKind: 'reclassify' });
+        return this.status();
+    }
+    /**
+     * Reindex: force a full re-parse and rebuild the semantic/ANN derived
+     * indexes. Embeddings are reused for unchanged chunks, so an embedding
+     * profile change is still the operation that re-embeds; reindex is for
+     * parser/semantic/ANN integrity, not model changes.
+     */
+    async reindex(signal = this.controller.signal) {
+        if (this.closed)
+            throw new Error('Index closed');
+        if (this.paused)
+            throw new Error('Index is paused; resume before reindexing');
+        if (this.pending)
+            throw new Error('An index refresh is still running; wait for it to finish');
+        transaction(this.db, () => { this.db.prepare("DELETE FROM meta WHERE key IN ('semanticReady','annReady')").run(); });
+        this.publish({ phase: 'reindexing', refreshKind: 'reindex', error: null, semantic: this.config.semantic ? 'pending' : 'disabled', semanticReason: null, embedding: this.config.embed ? 'pending' : 'disabled', updatedAt: null, lastFullAt: null });
+        await this.refresh({ full: true });
+        this.publish({ refreshKind: 'reindex', reindexedAt: new Date().toISOString() });
         return this.status();
     }
     async fillVectors(signal) {

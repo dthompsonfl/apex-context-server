@@ -539,6 +539,14 @@ This is the default and needs no model server.
 
 ---
 
+## Model readiness and missing models
+
+Apex can check whether configured embedding/reranker models are actually served by the loopback endpoint without starting a server or downloading weights. `node opencode/v2/cli.mjs models` (or `apex-index models`) prints JSON with `present`, `reachable`, `missing` and `commands` per model; `/apex-models` or `/apex-controls > Model readiness / download` shows a dialog; `node opencode/v2/doctor.mjs` includes an optional model-readiness check. For Ollama the command is `ollama pull <model>`; for other local servers, load or start the model on the configured endpoint. Missing/unreachable models do not disable lexical/hybrid/graph search. The `models` command exits nonzero when configured models are missing; the doctor treats them as optional warnings because the default CPU/lexical path remains available. `APEX_V2_INFER_FALLBACK=cpu` retries one failed/timed-out Ollama GPU request with `num_gpu: 0` and reports the fallback; `APEX_V2_INFER_DEVICE=cpu` forces CPU; no inference is the default CPU/lexical path. Tests cover the retry, abort and no-retry boundaries.
+
+## Reclassify, reindex, rebuild and refresh
+
+Refresh reconciles dirty/full changes. Reclassify re-reads every eligible file, re-runs parser/grammar detection and rewrites only records whose content hash or parsed structure changed; unchanged chunks keep their embeddings, semantic edges are recompiled when anything changed, and an optional prefix limits the scan. It reports reclassified/unchanged/deleted/skipped and `lastReclassifyAt`. Use it after installing a grammar, bumping a parser profile, or repairing a partial derived index. Reindex forces a full re-parse and rebuilds semantic/ANN derived indexes while reusing embeddings for unchanged chunks; it records `reindexedAt` and `lastFullAt`. Use it when semantic/ANN integrity is suspect. Rebuild deletes the workspace derived index/vectors and reindexes from source (never source/V1). Rebuild/reindex refuse while searches are active; one writer per workspace. CLI/TUI: `node opencode/v2/cli.mjs reclassify [root] [prefix]`, `reindex [root]`, `/apex-reclassify`, `/apex-reindex`, or the `/apex-controls` menu.
+
 ## Practical notes
 
 - **Start with defaults.** Most users only need `APEX_V2_EXCLUDE` and, on very large repos, one or two budget increases.

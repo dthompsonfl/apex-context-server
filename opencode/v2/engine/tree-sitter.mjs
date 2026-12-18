@@ -18,6 +18,7 @@ const LANGUAGES = {
     '.swift': 'swift', '.kt': 'kotlin', '.kts': 'kotlin', '.css': 'css',
     '.html': 'html', '.htm': 'html', '.ml': 'ocaml', '.mli': 'ocaml',
     '.scala': 'scala', '.sol': 'solidity', '.toml': 'toml', '.vue': 'vue',
+    '.tla': 'tlaplus', '.rdl': 'systemrdl',
     '.lua': 'lua', '.zig': 'zig', '.el': 'elisp', '.ex': 'elixir', '.exs': 'elixir',
     '.ejs': 'embedded_template', '.erb': 'embedded_template', '.sh': 'bash',
     '.bash': 'bash', '.json': 'json', '.yaml': 'yaml', '.yml': 'yaml',
@@ -35,6 +36,7 @@ const DECLARATIONS = new Set([
     'type_definition', 'mod_item', 'module', 'module_declaration', 'namespace_definition',
     'namespace_declaration', 'object_declaration', 'record_declaration', 'protocol_declaration',
     'extension_declaration', 'property_declaration', 'field_declaration', 'getter', 'setter',
+    'operator_definition', 'def_eq', 'component_inst', 'description',
     'const_declaration', 'var_declaration', 'lexical_declaration', 'macro_definition', 'typedef',
     'template_declaration', 'heading', 'section',
 ]);
@@ -118,7 +120,7 @@ function identifierIn(node, depth = 0) {
     }
     for (let i = 0; i < (node.namedChildCount ?? 0); i++) {
         const child = node.namedChild(i), type = child?.type ?? '';
-        if (type === 'identifier' || type.endsWith('_identifier') || type === 'field_identifier' || type === 'property_identifier')
+        if (type === 'identifier' || type === 'id' || type.endsWith('_identifier') || type === 'field_identifier' || type === 'property_identifier')
             return child.text;
         if (['declarator', 'name', 'function_declarator', 'pointer_declarator'].includes(type)) {
             const found = identifierIn(child, depth + 1);

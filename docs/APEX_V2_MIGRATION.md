@@ -72,6 +72,19 @@ From a real patched checkout run `bash opencode/v2/verify-local.sh`. It runs the
 5. Test disabled inference, unavailable endpoint, no Git project, unavailable worker, plugin unload/reload, external edit/rename/delete, new branch/worktree, and restart. Verify writer-lock ownership and normal recovery. Uninstall in the fixture and confirm the original config bytes are restored; repeat with intervening user edits and verify conflict refusal.
 6. Record exact CLI, SDK, dependency lock, host platform, patch commit, test evidence and screenshots/terminal observations. Resolve every failure before enabling globally or merging into main.
 
+## Current additions (2026-12-16)
+
+On top of the historical base above:
+
+- OpenCode 2.6.3 is accepted by the installer, doctor, host smoke and CI, and passes the real native `apex_symbol`/`apex_context` smoke; the pinned SDK remains ^2.5.1.
+- Reclassify (targeted parser/grammar reclassification that rewrites only changed structures and preserves unchanged chunks/vectors) and reindex (full re-parse with rebuilt semantic/ANN indexes and embedding reuse) are first-class operations with CLI/TUI controls and tests.
+- Model readiness reports configured embedding/reranker models against the loopback endpoint and prints pull/load commands without downloading weights or changing the index; the TUI, CLI and doctor expose it. CPU fallback and no-inference/lexical paths are covered by tests.
+- TLA+ and SystemRDL grammars are loaded and declaration-extracted (generic extraction, not Kilo's per-language queries).
+- A synthetic retrieval smoke gate runs in CI, and the V2 engine job runs on Ubuntu/macOS/Windows with Node 22.13/24; the native-host matrix includes 2.6.3.
+- The current suite passes 79/79 (including reclassify/reindex/model-readiness/doctor/TLA-RDL/quality-gate tests), the V2 typecheck is clean, the 2.6.3 host smoke passes, and the global installer dry-run/real install accepts the current host.
+
+These additions are operational/quality work; they do not close Kilo's worktree overlay/ANN scale/provider-breadth differences and do not establish a retrieval-quality win. The full manual TUI checklist for the exact host/build remains the release gate.
+
 ## Known limits and next decision points
 
 - No Tree-sitter grammar suite or full multilingual language-server semantics; fallback declaration recognition is not a compiler. TypeScript graph excludes external libraries, dynamic dispatch completeness, template references and full conditional export/config semantics. Relationships are index-snapshot evidence, not a guarantee that all transitively related files remain unchanged. Endpoints are reverified before return. A changed intermediate re-export/config may require reconciliation before graph completeness returns.

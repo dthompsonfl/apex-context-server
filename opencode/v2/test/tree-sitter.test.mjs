@@ -24,6 +24,21 @@ test('tree-sitter extracts declarations across languages and keeps provenance', 
     assert.ok(parse('a.java', samples['a.java']).symbols.some(s => s.qualified === 'Demo.add'));
 });
 
+test('TLA+ and SystemRDL grammars load and extract declarations', async () => {
+    const samples = {
+        'a.tla': '---- MODULE T ----\nEXTENDING Naturals\nFibs == {f | f \\in Nat}\n====',
+        'a.rdl': 'description "M" {\n  component c : bit[3];\n}\n',
+    };
+    const prepared = await prepareLanguages(Object.keys(samples));
+    assert.equal(prepared.failed.length, 0, JSON.stringify(prepared.failed));
+    for (const [file, text] of Object.entries(samples)) {
+        const parsed = parse(file, text);
+        assert.match(parsed.parser, /^tree-sitter-/, `${file}: ${parsed.parser}`);
+        assert.ok(parsed.symbols.length > 0, `${file}: ${JSON.stringify(parsed.symbols.slice(0, 5))}`);
+    }
+    assert.ok(parse('a.tla', samples['a.tla']).symbols.some(s => s.name === 'T' || s.name === 'Fibs'));
+});
+
 test('a missing grammar or unsupported extension falls back without failing', () => {
     assert.equal(treeSitterAvailable('file.unknown'), false);
     const parsed = parse('file.unknown', 'plain text content');

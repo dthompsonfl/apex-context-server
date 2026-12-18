@@ -18,7 +18,7 @@ catch {
 }
 const manifestName = '.apex-v2-install.json', lockName = '.apex-v2-install.lock';
 const maxBytes = 1024 * 1024;
-const supportedHosts = ['2.4.6', '2.5.0', '2.5.1'];
+const supportedHosts = ['2.4.6', '2.5.0', '2.5.1', '2.6.3'];
 const own = info => typeof process.getuid !== 'function' || info.uid === process.getuid();
 const exists = async (p) => { try {
     return await lstat(p);
