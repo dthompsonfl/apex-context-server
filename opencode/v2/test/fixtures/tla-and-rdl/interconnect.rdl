@@ -1,0 +1,20 @@
+// SystemRDL: a parameterized register map with signals, an enum, a struct,
+// a property and a constraint. This is synthetic fixture material, not a
+// vendor deliverable.
+description "Interconnect" {
+  addrmap top {
+    reg counter #(longint WIDTH = 8, logic EN = 1) {
+      field value[3:0] = 0;
+      field ctrl[7:0] = 0;
+    }
+    signal interrupt;
+    signal {} irq;
+  }
+  reg status {
+    field ready[0] = 1;
+  }
+  enum Width { A, B }
+  struct Flags { bit a; bit b; }
+  property p1 { sw = rw; }
+  constraint c1 { value > 0; }
+}
