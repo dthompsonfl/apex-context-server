@@ -13,20 +13,20 @@
   },
   "files": [
     "*.ts",
-      "*.tsx",
-      "*.d.mts",
-      "*.sh",
-      "agent-guidance.mjs",
-      "benchmark.mjs",
-      "cli.mjs",
-      "client.mjs",
-      "doctor.mjs",
-      "host-smoke.mjs",
-      "install.mjs",
-      "scale-benchmark.mjs",
-      "engine",
-      "docs",
-      "README.md"
+    "*.tsx",
+    "*.d.mts",
+    "*.sh",
+    "agent-guidance.mjs",
+    "benchmark.mjs",
+    "cli.mjs",
+    "client.mjs",
+    "doctor.mjs",
+    "host-smoke.mjs",
+    "install.mjs",
+    "scale-benchmark.mjs",
+    "engine",
+    "docs",
+    "README.md"
   ],
   "engines": {
     "node": ">=22.13.0"
@@ -53,5 +53,9 @@
   },
   "overrides": {
     "tar": "^8.1.7"
+  },
+  "devDependencies": {
+    "glob": "^15.0.8",
+    "minimatch": "^11.0.18"
   }
 }
